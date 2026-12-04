@@ -1,0 +1,3152 @@
+<!doctype html>
+<!--
+  Orbit Desk - satellite tracker
+  Team: Vibhav, Samhita, Subash, Suryanshu
+  v6: colored Earth with a night side and city lights, loader moved under the map, 3D globe
+  v7: launch planner (general + advanced), rocket ascent simulation, comparison with other trackers
+
+  Just save this file and double click it, it opens in any normal browser.
+  It needs internet for the satellite.js library and for downloading
+  satellite data. Without internet you can still paste your own data
+  into the box on the right.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orbit Desk - Satellite Tracker and Launch Planner</title>
+
+<!-- satellite.js does the hard orbit maths (SGP4) for us -->
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@6.0.2/dist/satellite.min.js"></script>
+<!-- backup link if the first one is down. Careful: this old version can't
+     read the newer OMM format, so satellites numbered 100000+ won't load -->
+<script>
+  if (!window.satellite) {
+    document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/5.0.0/satellite.min.js"><\/script>');
+  }
+</script>
+
+<style>
+/* colors: a dark "space" theme */
+:root {
+  --bg: #0a1020;
+  --panel: #101a33;
+  --ink: #e9eefb;
+  --dim: #8fa0c4;
+  --line: #243256;
+  --sun: #ffb84d;      /* track in sunlight: gold */
+  --ecl: #c77dff;      /* track in shadow: violet (blue got lost on the ocean) */
+  --hot: #ff6b6b;
+  --accent: #5eead4;
+  --btn: #16213f;
+  color-scheme: dark;
+  /* keeps the page away from the phone notch */
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+}
+
+* { box-sizing: border-box; }
+html { scroll-padding-top: env(safe-area-inset-top, 0px); }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header { padding: 14px 18px 10px; }
+h1 { font: 600 22px Georgia, "Times New Roman", serif; margin: 0 0 8px; }
+h2 { font-size: 15px; font-weight: 600; margin: 20px 0 6px; color: var(--accent); }
+
+.sat-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.sat-row select { flex: 1; min-width: 0; max-width: 420px; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+#clock { margin-top: 8px; color: var(--dim); font-variant-numeric: tabular-nums; }
+
+button, select, input, textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--btn);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 4px 10px;
+}
+button { cursor: pointer; }
+button, select { touch-action: manipulation; } /* no double-tap zoom delay on phones */
+button:hover { border-color: var(--accent); }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #062a2a; }
+label select { margin: 0 3px; }
+
+/* two columns: map on the left, info on the right */
+main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: stretch; }
+.left-side { padding: 0 18px 18px; min-width: 0; }
+aside { padding: 0 18px 24px; background: var(--panel); border-left: 1px solid var(--line); }
+
+#map-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 1;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* old browsers without aspect-ratio */
+@supports not (aspect-ratio: 2 / 1) {
+  #map-canvas { height: 46vw; min-height: 220px; }
+}
+
+.legend { color: var(--dim); font-size: 13px; margin: 6px 0 16px; }
+.legend b { font-weight: 600; }
+
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+figure { margin: 0; }
+figcaption { color: var(--dim); font-size: 13px; }
+.charts canvas {
+  width: 100%;
+  height: 130px;
+  display: block;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+}
+
+/* the info lists on the right: label on the left, value on the right */
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+dt { color: var(--dim); }
+dt small { display: block; font-size: 12px; line-height: 1.3; } /* the little explanation */
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td, th { padding: 2px 0; text-align: right; }
+th { color: var(--dim); font-weight: 400; }
+td:first-child, th:first-child { text-align: left; }
+
+.sun { color: var(--sun); }
+.ecl { color: var(--ecl); }
+.bad { color: var(--hot); }
+#data-age-info p { margin: 4px 0 0; }
+
+/* the box for loading satellites, now under the map */
+.loader { margin: 0 0 8px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+
+/* the 3D globe */
+.globe-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 4px 0 8px; }
+.globe-bar .hint { color: var(--dim); font-size: 13px; }
+#globe-canvas {
+  display: block;
+  width: 100%;
+  height: 440px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #070c18;
+  cursor: grab;
+  touch-action: none;  /* so dragging turns the globe instead of scrolling the page */
+}
+#globe-canvas:active { cursor: grabbing; }
+.small-note { color: var(--dim); font-size: 13px; margin: 8px 0 0; }
+textarea {
+  width: 100%;
+  height: 84px;
+  font: 12px ui-monospace, Menlo, Consolas, monospace;
+  margin: 8px 0 6px;
+}
+.row { display: flex; gap: 6px; margin-bottom: 6px; }
+.row input { flex: 1; min-width: 0; }
+#message { color: var(--dim); font-size: 13px; margin: 4px 0 0; }
+
+footer { padding: 0 18px 20px; color: var(--dim); font-size: 13px; }
+
+/* small screens: everything in one column */
+@media (max-width: 860px) {
+  main, .charts { grid-template-columns: 1fr; }
+  dl { grid-template-columns: 3fr 2fr; } /* stops the long labels squeezing the values */
+}
+
+/* phones: smaller side gaps and a taller map so dots are easier to tap */
+@media (max-width: 600px) {
+  header { padding: 12px 12px 8px; }
+  .left-side { padding: 0 12px 14px; }
+  aside { padding: 0 12px 20px; }
+  footer { padding: 0 12px 20px; }
+  #map-canvas { aspect-ratio: 3 / 2; }
+  #globe-canvas { height: 340px; }
+}
+
+/* touch screens: bigger buttons, and 16px text so iPhones don't zoom in on typing */
+@media (pointer: coarse) {
+  button, select, input, textarea { min-height: 44px; font-size: 16px; }
+}
+
+/* ---------- v7: tabs and the new pages ---------- */
+[hidden] { display: none !important; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+.tab { padding: 6px 14px; border-radius: 4px; }
+.tab.on { background: var(--accent); border-color: var(--accent); color: #062a2a; }
+main.page { display: grid; align-items: start; }
+main.two-col { grid-template-columns: 400px minmax(0, 1fr); }
+main.one-col { grid-template-columns: minmax(0, 1fr); }
+.panel-col { padding: 4px 18px 24px; background: var(--panel); border-right: 1px solid var(--line); min-height: 60vh; }
+main.one-col .panel-col { border-right: 0; border-bottom: 1px solid var(--line); }
+.results-col, #sim-results { padding: 4px 18px 30px; min-width: 0; }
+.seg { display: flex; gap: 0; margin: 10px 0; }
+.seg button { flex: 1; border-radius: 0; }
+.seg button:first-child { border-radius: 4px 0 0 4px; } .seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button.on { background: var(--accent); border-color: var(--accent); color: #062a2a; }
+.type-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.type-card { display: flex; flex-direction: column; text-align: left; gap: 2px; padding: 8px 10px; }
+.type-card span { color: var(--dim); font-size: 12px; }
+.type-card.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.hint { color: var(--dim); font-size: 13px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #062a2a; font-weight: 600; }
+button.primary:disabled { opacity: 0.5; cursor: wait; }
+button.small { font-size: 13px; padding: 3px 8px; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 12px 0; padding: 4px 12px 12px; }
+legend { color: var(--accent); font-weight: 600; padding: 0 6px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 6px; }
+.form-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.form-grid label, label.inline { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--dim); }
+label.inline { flex-direction: row; align-items: center; gap: 6px; margin: 8px 0; }
+.form-grid input, .form-grid select, #lp-g-mass { width: 100%; }
+.checks { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 8px; }
+.checks label { font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.status { color: var(--dim); font-size: 13px; min-height: 1.4em; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+.cols.three { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; color: var(--ink); }
+.scroll { overflow-x: auto; }
+.scroll.tall { max-height: 260px; overflow-y: auto; }
+table.data { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+table.data th { text-align: left; color: var(--dim); font-weight: 500; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.data td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.clickable tbody tr { cursor: pointer; }
+table.clickable tbody tr:hover, tr.sel { background: rgba(94, 234, 212, 0.1); }
+tr.dim { opacity: 0.55; }
+.good { color: #6ee7a0; } .bad { color: var(--hot); }
+.reason { margin: 4px 0 8px; }
+.detail { margin-top: 20px; border-top: 1px solid var(--line); }
+.budget-canvas { width: 100%; height: 230px; display: block; }
+.chart-canvas { width: 100%; height: 210px; display: block; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; }
+.chart-canvas.tall { height: 280px; }
+.track-canvas { width: 100%; aspect-ratio: 2 / 1; display: block; border: 1px solid var(--line); border-radius: 6px; }
+.player { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 6px 0 10px; }
+.player input[type=range] { flex: 1; min-width: 200px; }
+@media (max-width: 900px) { main.two-col { grid-template-columns: 1fr; } .panel-col { border-right: 0; } .form-grid.four { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>Orbit Desk</h1>
+
+  <nav class="tabs">
+    <button class="tab on" data-tab="tracker">Tracker</button>
+    <button class="tab" data-tab="launch">Launch planner</button>
+    <button class="tab" data-tab="sim">Ascent simulation</button>
+    <button class="tab" data-tab="compare">Compare trackers</button>
+  </nav>
+
+  <!-- the picker is up here so on a phone you don't have to scroll down to change satellite -->
+  <div class="sat-row tracker-only">
+    <label for="satellite-select">Satellite</label>
+    <select id="satellite-select"></select>
+  </div>
+
+  <div class="controls tracker-only">
+    <button id="pause-button" aria-pressed="false">Pause</button>
+
+    <label>Time speed (1 = real time)
+      <select id="speed-select">
+        <option>1</option>
+        <option>10</option>
+        <option>60</option>
+        <option>100</option>
+        <option>300</option>
+        <option>1000</option>
+      </select>×
+    </label>
+
+    <button id="now-button">Back to now</button>
+    <button id="epoch-button">Jump to data date</button>
+
+    <label>Show path for
+      <select id="orbits-select">
+        <option>1</option>
+        <option selected>2</option>
+        <option>3</option>
+        <option>4</option>
+        <option>5</option>
+      </select>
+      orbits
+    </label>
+  </div>
+  <div id="clock" class="tracker-only"></div>
+</header>
+
+<main id="view-tracker">
+  <section class="left-side">
+    <canvas id="map-canvas" aria-label="World map with satellite positions"></canvas>
+    <div class="legend">
+      <b class="sun">Gold</b> = in sunlight, <b class="ecl">violet</b> = in Earth’s shadow.
+      Faint line = where it has already been. Dashed circle = the area it can see from up there.
+      The dark part of the map is night, and the yellow glow is city lights.
+      Click a dot to pick a satellite.
+    </div>
+
+    <details class="loader" open>
+      <summary>Load more satellites</summary>
+      <p class="small-note">
+        Satellites are described by "TLE" data: a few lines of numbers.
+        You can get them from celestrak.org.
+      </p>
+
+      <!-- one box for everything -->
+      <textarea id="search-box" placeholder="Paste a TLE (or OMM JSON) here, or type a NORAD number (25544), a launch ID (1998-067) or a name (NOAA 19)" spellcheck="false"></textarea>
+      <div class="row">
+        <button id="search-button">Search / load</button>
+        <input type="file" id="file-input" aria-label="Upload a TLE file">
+      </div>
+
+      <div class="row">
+        <select id="group-select" aria-label="Group of satellites">
+          <option value="stations">Space stations</option>
+          <option value="visual">Bright satellites</option>
+          <option value="weather">Weather</option>
+          <option value="gps-ops">GPS</option>
+          <option value="geo">Geostationary</option>
+        </select>
+        <button id="load-group-button">Load group</button>
+      </div>
+
+      <p id="message"></p>
+    </details>
+
+    <h2>3D view of the path</h2>
+    <div class="globe-bar">
+      <label><input type="checkbox" id="follow-box" checked> Follow the satellite</label>
+      <button id="globe-reset">Reset view</button>
+      <span class="hint">Drag to turn the Earth, scroll or pinch to zoom. Heights are to scale.</span>
+    </div>
+    <canvas id="globe-canvas" aria-label="3D globe showing the satellite and its path"></canvas>
+
+    <div class="charts">
+      <figure>
+        <figcaption>Height above Earth (km)</figcaption>
+        <canvas id="altitude-chart" aria-label="Chart of height over time"></canvas>
+      </figure>
+      <figure>
+        <figcaption>Speed (km/s)</figcaption>
+        <canvas id="speed-chart" aria-label="Chart of speed over time"></canvas>
+      </figure>
+    </div>
+  </section>
+
+  <aside>
+    <h2>Right now</h2>
+    <dl id="live-info"></dl>
+
+    <h2>Orbit</h2>
+    <dl id="orbit-info"></dl>
+
+    <h2>Path over the ground</h2>
+    <dl id="ground-path-info"></dl>
+
+    <h2>When it crosses the equator (going north)</h2>
+    <table id="equator-table"></table>
+
+    <h2>Is the data fresh?</h2>
+    <div id="data-age-info"></div>
+
+  </aside>
+</main>
+
+<!-- ============ launch planner ============ -->
+<main id="view-launch" class="page two-col" hidden>
+  <section class="panel-col">
+    <div class="seg" role="tablist">
+      <button id="lp-mode-general" class="on">General</button>
+      <button id="lp-mode-advanced">Advanced</button>
+    </div>
+
+    <div id="lp-general">
+      <h2>1. What kind of satellite?</h2>
+      <div id="lp-types" class="type-grid"></div>
+      <p class="hint" id="lp-type-about"></p>
+      <h2>2. How heavy is it? (kg)</h2>
+      <input id="lp-g-mass" type="number" min="1" step="1" aria-label="Satellite mass in kilograms">
+      <button id="lp-g-run" class="primary">Find best launch</button>
+    </div>
+
+    <div id="lp-advanced" hidden>
+      <button id="lp-a-fill" class="small">Fill from the satellite type picked in General</button>
+      <fieldset>
+        <legend>Orbit</legend>
+        <div class="form-grid">
+          <label>Lowest height (km)<input id="lp-a-rp" type="number" min="150" step="10"></label>
+          <label>Highest height (km)<input id="lp-a-ra" type="number" min="150" step="10"></label>
+          <label>Tilt of the orbit
+            <select id="lp-a-tilt"><option value="sso">Sun-synchronous</option><option value="free">Lowest the site allows</option><option value="custom">I set it</option></select></label>
+          <label>Tilt (°)<input id="lp-a-inc" type="number" min="0" max="180" step="0.1"></label>
+          <label>Orbit turn (RAAN)
+            <select id="lp-a-node"><option value="free">Any (pick the best time)</option><option value="ltan">Local time of the node</option><option value="raan">RAAN in degrees</option></select></label>
+          <label>Value (hours or °)<input id="lp-a-nodevalue" type="number" step="0.1"></label>
+          <label>Lowest point on orbit (°)<input id="lp-a-argp" type="number" min="0" max="360" step="1" placeholder="optional"></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Launch</legend>
+        <p class="small-note">Launch sites to try</p>
+        <div id="lp-sites" class="checks"></div>
+        <div class="form-grid">
+          <label>First date (UTC)<input id="lp-a-date" type="date"></label>
+          <label>Days to look at<input id="lp-a-days" type="number" min="1" max="60" value="14"></label>
+          <label>Azimuth from (°)<input id="lp-a-azmin" type="number" min="0" max="360" placeholder="site default"></label>
+          <label>Azimuth to (°)<input id="lp-a-azmax" type="number" min="0" max="360" placeholder="site default"></label>
+          <label>Launch no earlier than (local solar hour)<input id="lp-a-from" type="number" min="0" max="24" step="0.25"></label>
+          <label>Launch no later than (local solar hour)<input id="lp-a-to" type="number" min="0" max="24" step="0.25"></label>
+          <label>Dog-leg speed (km/s)<input id="lp-a-dog" type="number" min="0.2" max="4" step="0.1" value="1.0" title="The speed at which a turn after liftoff is made. Lower = cheaper turn."></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Rocket</legend>
+        <div class="form-grid">
+          <label>Satellite weight (kg)<input id="lp-a-mass" type="number" min="1" step="1"></label>
+          <label>Ascent style
+            <select id="lp-a-style"><option value="auto">Parking orbit and restart when it helps</option><option value="direct">One continuous burn</option></select></label>
+        </div>
+        <p class="small-note">Rockets to try</p>
+        <div id="lp-vehicles" class="checks"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Models and limits</legend>
+        <label class="inline"><input type="checkbox" id="lp-a-drag" checked> Include air drag in the simulation</label>
+        <div class="form-grid">
+          <label>Longest shadow allowed (min per orbit)<input id="lp-a-ecl" type="number" min="0" step="1"></label>
+          <label>Biggest sun angle (°)<input id="lp-a-beta" type="number" min="0" max="90" step="1"></label>
+        </div>
+        <p class="small-note">Gravity loss, air drag loss and steering loss come from the flight simulation, J2 turns the sun-synchronous orbit, and a plane change or dog-leg adds its own cost.</p>
+      </fieldset>
+      <button id="lp-a-run" class="primary">Calculate</button>
+    </div>
+    <p id="lp-status" class="status"></p>
+  </section>
+
+  <section class="results-col" id="lp-results" hidden>
+    <h2>Ranked launches</h2>
+    <p class="hint" id="lp-request-note"></p>
+    <div class="scroll"><table id="lp-rank" class="data clickable"></table></div>
+
+    <div class="detail">
+      <h2 id="lp-detail-title"></h2>
+      <p id="lp-detail-reason" class="reason"></p>
+      <div class="actions">
+        <button id="lp-to-sim" class="primary">Simulate this ascent</button>
+        <button id="lp-to-tracker">Show the planned orbit in the tracker</button>
+      </div>
+      <div class="cols">
+        <div><h3>Key numbers</h3><dl id="lp-facts"></dl></div>
+        <div><h3>Delta-v budget</h3><canvas id="lp-budget" class="budget-canvas" aria-label="Delta-v budget as a waterfall chart"></canvas>
+          <div class="scroll"><table id="lp-budget-table" class="data"></table></div></div>
+      </div>
+      <h3>Launch windows</h3>
+      <div class="scroll"><table id="lp-windows" class="data"></table></div>
+      <h3>Ground track after launch</h3>
+      <canvas id="lp-track" class="track-canvas" aria-label="World map with the climb and the first orbit"></canvas>
+      <p class="legend"><b style="color:#ff6b6b">Red</b> = the climb. <b class="sun">Gold</b> = orbit in sunlight, <b class="ecl">violet</b> = in shadow.</p>
+      <h3>Site comparison</h3>
+      <div class="scroll"><table id="lp-sites-table" class="data"></table></div>
+    </div>
+
+    <details class="loader">
+      <summary>How good are the rocket models?</summary>
+      <p class="small-note">The rockets are simulated from public stage masses, thrust and engine efficiency. This runs each one on the orbits the makers quote and compares the payload.</p>
+      <button id="lp-model-check" class="small">Run the check (takes about 10 seconds)</button>
+      <div class="scroll"><table id="lp-model-table" class="data"></table></div>
+    </details>
+  </section>
+</main>
+
+<!-- ============ ascent simulation ============ -->
+<main id="view-sim" class="page one-col" hidden>
+  <section class="panel-col wide">
+    <h2>Fly a rocket</h2>
+    <div class="form-grid four">
+      <label>Launch site<select id="sim-site"></select></label>
+      <label>Rocket<select id="sim-vehicle"></select></label>
+      <label>Orbit<select id="sim-orbit"></select></label>
+      <label>Satellite weight (kg)<input id="sim-mass" type="number" min="1"></label>
+      <label>Lowest height (km)<input id="sim-rp" type="number" min="150"></label>
+      <label>Highest height (km)<input id="sim-ra" type="number" min="150"></label>
+      <label>Tilt<select id="sim-tilt"><option value="sso">Sun-synchronous</option><option value="free">Lowest the site allows</option><option value="custom">I set it</option></select></label>
+      <label>Tilt (°)<input id="sim-inc" type="number" min="0" max="180" step="0.1"></label>
+    </div>
+    <label class="inline"><input type="checkbox" id="sim-drag" checked> Include air drag</label>
+    <div class="actions">
+      <button id="sim-run" class="primary">Run the simulation</button>
+      <button id="sim-from-plan">Use the launch picked in the planner</button>
+    </div>
+    <p id="sim-status" class="status"></p>
+  </section>
+
+  <section id="sim-results" hidden>
+    <div class="cols three">
+      <div><h3>Result</h3><dl id="sim-summary"></dl></div>
+      <div><h3>Delta-v budget</h3><div class="scroll"><table id="sim-budget" class="data"></table></div></div>
+      <div><h3>Events</h3><div class="scroll tall"><table id="sim-events" class="data"></table></div></div>
+    </div>
+
+    <h2>Watch the flight</h2>
+    <div class="player">
+      <button id="sim-play" class="primary">Play</button>
+      <input type="range" id="sim-slider" min="0" max="100" value="0" aria-label="Time since liftoff">
+      <label>Speed <select id="sim-rate"><option value="1">1x</option><option value="5" selected>5x</option><option value="20">20x</option><option value="60">60x</option></select></label>
+    </div>
+    <div class="cols">
+      <div><dl id="sim-readout"></dl></div>
+      <div><h3>Where it goes</h3><canvas id="sim-chart-traj" class="chart-canvas"></canvas></div>
+    </div>
+    <div class="cols">
+      <div><h3>Height</h3><canvas id="sim-chart-alt" class="chart-canvas"></canvas></div>
+      <div><h3>Speed</h3><canvas id="sim-chart-speed" class="chart-canvas"></canvas></div>
+      <div><h3>Acceleration</h3><canvas id="sim-chart-accel" class="chart-canvas"></canvas></div>
+      <div><h3>Air pressure on the rocket</h3><canvas id="sim-chart-q" class="chart-canvas"></canvas></div>
+    </div>
+    <h3>Over the ground</h3>
+    <canvas id="sim-track" class="track-canvas" aria-label="World map with the climb and first orbit"></canvas>
+    <div class="actions"><button id="sim-to-tracker">Show the planned orbit in the tracker</button></div>
+  </section>
+</main>
+
+<!-- ============ compare trackers ============ -->
+<main id="view-compare" class="page one-col" hidden>
+  <section class="panel-col wide">
+    <h2>Compare Orbit Desk with other trackers</h2>
+    <p class="hint">Orbit Desk computes the satellite's position from the newest CelesTrak TLE. This page asks other trackers where the satellite is at the same moment and shows how far apart the answers are.
+      The live position services only carry the ISS (25544). Other satellites can be compared through different TLE sources, and N2YO if you paste a key.</p>
+    <div class="form-grid four">
+      <label>NORAD number<input id="cmp-norad" value="25544"></label>
+      <label>N2YO API key (optional)<input id="cmp-key" type="password" autocomplete="off"></label>
+    </div>
+    <div class="actions">
+      <button id="cmp-run" class="primary">Compare now</button>
+      <button id="cmp-auto">Start automatic comparison (every 10 s)</button>
+      <button id="cmp-csv" class="small">Download results (CSV)</button>
+    </div>
+    <p id="cmp-status" class="status"></p>
+    <div class="scroll"><table id="cmp-table" class="data"></table></div>
+    <div id="cmp-chart-box" hidden>
+      <h3>Error over time</h3>
+      <canvas id="cmp-chart" class="chart-canvas tall"></canvas>
+      <h3>Statistics</h3>
+      <div class="scroll"><table id="cmp-stats" class="data"></table></div>
+    </div>
+    <h3>The trackers</h3>
+    <div class="scroll"><table id="cmp-info" class="data"></table></div>
+    <p class="small-note">The error includes real differences in the data (the TLE each service uses and when it was made) and in the maths (frame conversions and the sun and Earth models). If the error is tens of kilometres, one of the TLEs is probably old.
+      Browsers block some of these requests when the page is opened from the web (security rules or http-only sites). If a row says blocked, open the saved file from your computer or host it on GitHub Pages.</p>
+  </section>
+</main>
+
+<footer>Made by Vibhav, Samhita, Subash and Suryanshu</footer>
+
+<script>
+// ============================================================
+// setup
+// ============================================================
+if (!window.satellite) {
+  document.body.insertAdjacentHTML("afterbegin",
+    '<p style="padding:16px">Could not load satellite.js. Check your internet connection and reload the page.</p>');
+  throw new Error("satellite.js missing");
+}
+
+const EARTH_RADIUS = 6378.137;  // km
+const MU = 398600.4418;         // Earth’s gravity constant (km^3/s^2)
+const DEG = Math.PI / 180;      // multiply by this to go from degrees to radians
+const MAX_SATS = 400;           // more than this and the page gets slow
+
+// everything is global, it was easier than passing stuff around
+let currentTab = "tracker";     // which tab is open
+let sats = [];                  // all loaded satellites
+let selectedIndex = 0;          // which one is picked
+let simTime = Date.now();       // the time on the clock (ms)
+let speed = 1;                  // how fast the clock runs
+let paused = false;
+let orbitsToShow = 2;
+let path = [];                  // points around the current time
+let chartData = [];             // part of path used for the charts
+let needsRedraw = true;         // set to true whenever something changed
+let lastFrame = performance.now();
+let lastPathUpdate = 0;
+let lastPanelUpdate = 0;
+let lastOthersUpdate = 0;
+
+// very rough continent outlines: [lon, lat, lon, lat, ...]
+const LAND_SHAPES = [
+  // North America
+  [
+    -168, 66, -140, 70, -125, 70, -95, 72, -80, 70, -62, 60, -55, 50, -66, 44,
+    -76, 35, -81, 25, -97, 26, -97, 18, -88, 16, -83, 9, -78, 8, -92, 14,
+    -105, 20, -110, 31, -118, 33, -124, 40, -124, 48, -135, 58, -152, 60, -165, 60
+  ],
+  // South America
+  [
+    -78, 8, -62, 11, -50, 0, -35, -6, -40, -22, -48, -26, -58, -38, -65, -42,
+    -68, -54, -75, -50, -73, -37, -71, -18, -81, -5
+  ],
+  // Europe and Asia
+  [
+    -9, 37, -9, 43, -2, 44, -4, 48, 4, 52, 10, 57, 18, 60, 25, 66,
+    30, 70, 45, 68, 70, 73, 100, 78, 140, 72, 180, 68, 180, 65, 163, 60,
+    157, 51, 141, 52, 135, 43, 127, 38, 122, 31, 120, 22, 108, 20, 106, 10,
+    102, 1, 98, 8, 93, 18, 80, 14, 77, 8, 72, 20, 68, 24, 57, 26,
+    48, 30, 35, 30, 34, 36, 28, 37, 26, 40, 23, 39, 15, 38, 5, 36,
+    -1, 38
+  ],
+  // Africa
+  [
+    -17, 21, -6, 36, 10, 37, 32, 31, 43, 12, 51, 12, 40, -5, 40, -15,
+    33, -26, 20, -35, 12, -18, 9, 4, -8, 4, -17, 14
+  ],
+  // Australia
+  [
+    114, -22, 130, -12, 142, -11, 153, -26, 150, -37, 138, -35, 115, -34
+  ],
+  // Greenland
+  [
+    -55, 60, -45, 60, -20, 70, -20, 82, -60, 82, -72, 76
+  ],
+  // Antarctica
+  [
+    -180, -70, 180, -70, 180, -90, -180, -90
+  ],
+  // a few islands (they all get the first land color)
+  [-5, 50, 2, 51, 0, 58, -5, 58],                          // Britain
+  [-24, 64, -14, 65, -18, 66],                             // Iceland
+  [130, 31, 141, 36, 142, 41, 140, 45, 137, 37],           // Japan
+  [95, 5, 106, -6, 101, -3],                               // Sumatra
+  [109, 2, 117, 7, 119, 1, 114, -4, 110, -3],              // Borneo
+  [44, -25, 49, -15, 50, -13, 44, -17],                    // Madagascar
+  [172, -34, 178, -38, 174, -41, 167, -46, 170, -44]       // New Zealand
+];
+
+const getEl = id => document.getElementById(id);
+
+
+// ============================================================
+// helpers
+// ============================================================
+
+// Each TLE line ends with a check digit. We work it out ourselves
+// to catch typos in pasted data.
+function checksum(line) {
+  let total = 0;
+  for (const ch of line.slice(0, 68)) {
+    if (ch >= "0" && ch <= "9") total += Number(ch);
+    else if (ch == "-") total += 1;
+  }
+  return total % 10;
+}
+
+// Reading CSS colors is slow, and phones struggled when we did it for every
+// dot. So we read them once per frame and keep them in this object.
+let colors = {};
+function loadColors() {
+  const style = getComputedStyle(document.documentElement);
+  for (const name of ["line", "sun", "ecl", "ink", "dim", "bg", "accent"]) {
+    colors[name] = style.getPropertyValue("--" + name).trim();
+  }
+}
+
+// makes the canvas pixel size match its size on screen so it isn't blurry
+function resizeCanvas(canvas) {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = devicePixelRatio || 1;
+  const w = Math.round(rect.width * dpr);
+  const h = Math.round(rect.height * dpr);
+  if (canvas.width != w || canvas.height != h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  return dpr;
+}
+
+// longitude / latitude -> pixels on the map
+const lonToX = (lon, width) => (lon + 180) / 360 * width;
+const latToY = (lat, height) => (90 - lat) / 180 * height;
+
+// "2026-11-10 14:30:00" style text, length = how many characters to keep
+const formatDateTime = (ms, length) => new Date(ms).toISOString().slice(0, length).replace("T", " ");
+
+
+// ============================================================
+// making satellite objects (from TLE or OMM data)
+// ============================================================
+function getOrbitType(a, inclination, eccentricity, perigeeAlt) {
+  if (a > 42000 && a < 42300 && inclination < 10 && eccentricity < 0.01) return "Geostationary (stays above one spot)";
+  if (eccentricity > 0.25) return "Very oval orbit (HEO)";
+  if (perigeeAlt < 2000) {
+    if (inclination > 96 && inclination < 102) return "Low Earth orbit, follows the sun";
+    return "Low Earth orbit (close to Earth)";
+  }
+  return "Medium Earth orbit";
+}
+
+// el = the orbit numbers from the TLE / OMM data
+function buildSatellite(name, satrec, epoch, el) {
+  const n = el.revsPerDay * 2 * Math.PI / 86400;        // radians per second
+  const a = Math.cbrt(MU / n / n);                      // average distance from Earth’s center
+  const periodSeconds = 2 * Math.PI / n;
+  const p = a * (1 - el.eccentricity ** 2);
+  const perigeeAlt = a * (1 - el.eccentricity) - EARTH_RADIUS;
+  const apogeeAlt = a * (1 + el.eccentricity) - EARTH_RADIUS;
+
+  // The orbit slowly turns because Earth is a bit squashed (the "J2" effect)
+  const nodeDrift = -1.5 * 1.08263e-3 * (EARTH_RADIUS / p) ** 2 * n * Math.cos(el.inclination * DEG);
+
+  return {
+    name: name,
+    satrec: satrec,
+    epoch: epoch,
+    orbit: {
+      ...el,
+      periodSeconds: periodSeconds,
+      semiMajorAxis: a,
+      perigeeAlt: perigeeAlt,
+      apogeeAlt: apogeeAlt,
+      type: getOrbitType(a, el.inclination, el.eccentricity, perigeeAlt),
+      // how far the path moves west on the map each orbit (7.292e-5 = Earth’s spin in rad/s)
+      shift: (7.2921159e-5 - nodeDrift) * periodSeconds / DEG
+    },
+    state: null,  // filled in by drawMap()
+    px: null,
+    py: null
+  };
+}
+
+function makeSatellite(name, line1, line2) {
+  // the TLE only has a 2 digit year, so 57-99 means 19xx and 00-56 means 20xx
+  const yearShort = Number(line1.slice(18, 20));
+  const year = yearShort < 57 ? 2000 + yearShort : 1900 + yearShort;
+  const dayOfYear = Number(line1.slice(20, 32));
+  const epoch = Date.UTC(year, 0, 1) + (dayOfYear - 1) * 86400000;
+
+  // the numbers sit at fixed spots in line 2
+  return buildSatellite(name, satellite.twoline2satrec(line1, line2), epoch, {
+    inclination: Number(line2.slice(8, 16)),
+    raan: Number(line2.slice(17, 25)),
+    eccentricity: Number("0." + line2.slice(26, 33)),
+    argPerigee: Number(line2.slice(34, 42)),
+    meanAnomaly: Number(line2.slice(43, 51)),
+    revsPerDay: Number(line2.slice(52, 63))
+  });
+}
+
+// OMM = the newer JSON format. TLEs can't hold satellite numbers of 100000
+// or more, so those satellites only come in this format.
+function makeSatelliteFromOMM(record) {
+  const name = record.OBJECT_NAME || "NORAD " + record.NORAD_CAT_ID;
+
+  // CelesTrak gives UTC times without a Z, and Date.parse is picky about long decimals
+  let epochText = String(record.EPOCH).replace(/(\.\d{3})\d*/, "$1");
+  if (!epochText.endsWith("Z")) epochText += "Z";
+
+  return buildSatellite(name, satellite.json2satrec(record), Date.parse(epochText), {
+    inclination: Number(record.INCLINATION),
+    raan: Number(record.RA_OF_ASC_NODE),
+    eccentricity: Number(record.ECCENTRICITY),
+    argPerigee: Number(record.ARG_OF_PERICENTER),
+    meanAnomaly: Number(record.MEAN_ANOMALY),
+    revsPerDay: Number(record.MEAN_MOTION)
+  });
+}
+
+// makes a fake TLE for the built-in examples (epoch = today)
+function makeDemoSatellite(index, name, inclination, raan, eccentricity, argPerigee, meanAnomaly, revsPerDay) {
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const dayOfYear = (now - Date.UTC(year, 0, 1)) / 86400000 + 1;
+  const pad = (number, width, decimals) => number.toFixed(decimals).padStart(width);
+
+  const line1 = `1 ${99001 + index}U 00000A   ${String(year % 100).padStart(2, "0")}${pad(dayOfYear, 12, 8).replace(/ /g, "0")}  .00000000  00000-0  00000-0 0  999`;
+  const line2 = `2 ${99001 + index} ${pad(inclination, 8, 4)} ${pad(raan, 8, 4)} ${String(Math.round(eccentricity * 1e7)).padStart(7, "0")} ${pad(argPerigee, 8, 4)} ${pad(meanAnomaly, 8, 4)} ${pad(revsPerDay, 11, 8)}00001`;
+
+  return makeSatellite(name, line1 + checksum(line1), line2 + checksum(line2));
+}
+
+
+// ============================================================
+// reading text (TLE or OMM) and loading satellites
+// ============================================================
+function parseTLEs(text) {
+  const lines = text.split(/\r?\n/).map(line => line.trim()); // pasted text is often indented
+  const found = [];
+  let bad = 0;
+
+  for (let i = 0; i < lines.length - 1; i++) {
+    // a TLE = a line starting with "1 " then a line starting with "2 "
+    if (!/^1 \d{5}/.test(lines[i]) || !/^2 \d{5}/.test(lines[i + 1])) continue;
+
+    const line1 = lines[i];
+    const line2 = lines[i + 1];
+    if (line1.length < 69 || line2.length < 69 ||
+        checksum(line1) != Number(line1[68]) || checksum(line2) != Number(line2[68])) {
+      bad++;
+      continue;
+    }
+
+    // the name is the line above, if there is one
+    let name = "NORAD " + line1.slice(2, 7);
+    if (i > 0 && !/^[12] /.test(lines[i - 1])) {
+      name = lines[i - 1].replace(/^0 /, "");
+    }
+
+    try {
+      found.push(makeSatellite(name, line1, line2));
+    } catch (error) {
+      bad++;
+    }
+  }
+  return { out: found, bad: bad };
+}
+
+function parseOMM(records) {
+  const found = [];
+  let bad = 0;
+  for (const record of records) {
+    try {
+      found.push(makeSatelliteFromOMM(record));
+    } catch (error) {
+      bad++;
+    }
+  }
+  return { out: found, bad: bad };
+}
+
+// text is either OMM JSON (starts with [ or {) or normal TLEs
+function parseAnyText(text) {
+  if (/^\s*[\[{]/.test(text)) {
+    try {
+      const data = JSON.parse(text);
+      return parseOMM(Array.isArray(data) ? data : [data]);
+    } catch (error) {
+      return { out: [], bad: 1 };
+    }
+  }
+  return parseTLEs(text);
+}
+
+function loadSatellites(result, source) {
+  const message = getEl("message");
+
+  if (result.out.length == 0) {
+    message.textContent = "Could not find any satellite data in that." +
+      (result.bad ? ` ${result.bad} entries had errors.` : "");
+    return;
+  }
+
+  const total = result.out.length;
+  sats = result.out.slice(0, MAX_SATS);
+  selectedIndex = 0;
+  simTime = Date.now();
+
+  // fill the drop-down
+  const dropdown = getEl("satellite-select");
+  dropdown.innerHTML = "";
+  sats.forEach((sat, i) => {
+    const option = document.createElement("option");
+    option.value = i;
+    option.textContent = sat.name;
+    dropdown.appendChild(option);
+  });
+
+  let text = `${sats.length} satellites loaded from ${source}`;
+  if (total > MAX_SATS) text += ` (only the first ${MAX_SATS} of ${total} are kept)`;
+  if (result.bad) text += `; ${result.bad} skipped because the data had errors`;
+  message.textContent = text + ".";
+
+  needsRedraw = true;
+}
+
+// Downloads satellite data. It tries 3 things in order:
+// CelesTrak as TLE, CelesTrak as OMM, and then a backup website.
+async function downloadSatellites(query) {
+  const base = "https://celestrak.org/NORAD/elements/gp.php?" + query + "&FORMAT=";
+  getEl("message").textContent = "Loading...";
+
+  // 1. normal TLE
+  try {
+    const response = await fetch(base + "TLE");
+    const text = await response.text();
+    if (response.ok && /^1 \d/m.test(text)) {
+      return loadSatellites(parseTLEs(text), "CelesTrak");
+    }
+  } catch (error) {
+    // didn't work, try the next one
+  }
+
+  // 2. OMM (needed for satellite numbers of 100000+, they have no TLE)
+  try {
+    if (satellite.json2satrec) {
+      const records = await (await fetch(base + "JSON")).json();
+      if (Array.isArray(records) && records.length > 0) {
+        return loadSatellites(parseOMM(records), "CelesTrak (OMM format)");
+      }
+    }
+  } catch (error) {
+    // didn't work, try the next one
+  }
+
+  // 3. backup website (only works for a number or a name, not for groups)
+  try {
+    const match = query.match(/^(CATNR|NAME)=(.*)$/);
+    if (!match) throw new Error("backup site can't do this kind of search");
+
+    const url = "https://tle.ivanstanojevic.eu/api/tle/" + (match[1] == "CATNR" ? match[2] : "?search=" + match[2]);
+    const json = await (await fetch(url)).json();
+    const members = json.member || [json];
+    const tleText = members.map(m => m.name + "\n" + m.line1 + "\n" + m.line2).join("\n");
+    loadSatellites(parseTLEs(tleText), "tle.ivanstanojevic.eu (backup)");
+  } catch (error) {
+    getEl("message").textContent = "Nothing found. Check the name or number and your internet, or paste TLE data from celestrak.org instead.";
+  }
+}
+
+
+// ============================================================
+// the maths: sun, position, path
+// ============================================================
+
+// direction of the sun at a given time (rough but good enough for us)
+function getSunDirection(timeMs) {
+  const days = timeMs / 86400000 + 2440587.5 - 2451545;       // days since the year 2000
+  const g = (357.529 + 0.98560028 * days) * DEG;
+  const L = (280.459 + 0.98564736 * days + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * DEG;
+  const tilt = (23.439 - 4e-7 * days) * DEG;                  // tilt of Earth’s axis
+  return [Math.cos(L), Math.cos(tilt) * Math.sin(L), Math.sin(tilt) * Math.sin(L)];
+}
+
+// true if the satellite can see the sun, false if Earth is in the way
+// TODO: the shadow is just a cylinder, a real one is slightly cone shaped
+function isSunlit(pos, timeMs) {
+  const sun = getSunDirection(timeMs);
+  const dot = pos.x * sun[0] + pos.y * sun[1] + pos.z * sun[2];
+  if (dot > 0) return true; // on the sunny side of Earth
+
+  // dark side: it is only lit if it is far enough away from the line through Earth
+  const sideways = Math.hypot(pos.x - dot * sun[0], pos.y - dot * sun[1], pos.z - dot * sun[2]);
+  return sideways > EARTH_RADIUS;
+}
+
+// where is the satellite at this time? (returns null if satellite.js fails)
+function getSatelliteState(sat, timeMs) {
+  const date = new Date(timeMs);
+  const result = satellite.propagate(sat.satrec, date);
+  if (!result || !result.position || !result.velocity) return null;
+
+  // gstime = how far Earth has turned, needed to go from "space" coordinates to lat/lon
+  const geo = satellite.eciToGeodetic(result.position, satellite.gstime(date));
+  const v = result.velocity;
+
+  return {
+    lat: geo.latitude / DEG,
+    lon: ((geo.longitude / DEG + 540) % 360 + 360) % 360 - 180, // keep it between -180 and 180
+    alt: geo.height,
+    speed: Math.hypot(v.x, v.y, v.z),
+    sunlit: isSunlit(result.position, timeMs)
+  };
+}
+
+// 120 points per orbit, from 1 orbit ago to 6 orbits ahead
+// very oval orbits (Molniya) need more points, or the path shows corners near the bottom
+const pointsPerOrbit = orbit => orbit.eccentricity > 0.25 ? 360 : 120;
+
+function calculatePath(sat, centerTime) {
+  const perOrbit = pointsPerOrbit(sat.orbit);
+  const step = sat.orbit.periodSeconds / perOrbit * 1000;
+  const start = Math.floor(centerTime / step) * step;  // snapping to the step stops the line from wobbling
+  const points = [];
+
+  for (let k = -perOrbit; k <= 6 * perOrbit; k++) {
+    const time = start + k * step;
+    const state = getSatelliteState(sat, time);
+    if (state) {
+      state.time = time;
+      points.push(state);
+    }
+  }
+  return points;
+}
+
+
+// ============================================================
+// the Earth picture: colors, night side and city lights
+// ============================================================
+const TEX_W = 720;   // the Earth picture is 720 x 360 pixels (half a degree each)
+const TEX_H = 360;
+// land colors in the same order as LAND_SHAPES: N. America, S. America, Eurasia, Africa, Australia, Greenland, Antarctica
+const LAND_COLORS = ["#3f9b5a", "#5aa84a", "#6aa84f", "#d2b36a", "#c9894a", "#eef4f8", "#f4f8fb"];
+
+// big cities as lat, lon, size (1 small - 3 huge). They make the lights.
+const CITIES = [
+  35.7,139.7,3, 28.6,77.2,3, 31.2,121.5,3, 19.1,72.9,3, 39.9,116.4,3, 30,31.2,3, 19.4,-99.1,3, -23.5,-46.6,3,
+  40.7,-74,3, 6.5,3.4,3, 55.8,37.6,3, 51.5,-0.1,3, 48.9,2.3,2, 41,29,2, 24.9,67,2, 23.8,90.4,3, 13.8,100.5,2,
+  -6.2,106.8,3, 14.6,121,2, 37.6,127,3, 34.7,135.5,2, 22.6,88.4,2, 13,77.6,2, 13.1,80.3,2, 17.4,78.5,2,
+  31.5,74.3,2, 35.7,51.4,2, 33.3,44.4,2, 24.7,46.7,2, -4.3,15.3,2, -26.2,28,2, -1.3,36.8,1, 9,38.7,1,
+  -34.6,-58.4,3, -12,-77,2, 4.7,-74.1,2, -33.5,-70.7,2, -22.9,-43.2,2, 34,-118.2,3, 41.9,-87.6,2, 29.8,-95.4,2,
+  43.7,-79.4,2, 25.8,-80.2,2, 37.8,-122.4,2, 32.8,-96.8,1, 38.9,-77,1, 40.4,-3.7,2, 52.5,13.4,2, 41.9,12.5,2,
+  50.4,30.5,1, -33.9,151.2,2, -37.8,145,1, 22.3,114.2,3, 23.1,113.3,3, 29.6,106.5,2, 30.7,104.1,2, 30.6,114.3,2,
+  1.35,103.8,2, 10.8,106.7,2, 21,105.8,1, 25,121.5,2, 35.2,136.9,1, 34.5,69.2,1, 33.6,-7.6,1, 36.7,3,1,
+  5.6,-0.2,1, -6.8,39.3,1, -8.8,13.2,1, 15.6,32.5,1, 25.2,55.3,2, 32.1,34.8,1, 38,23.7,1, 52.2,21,1,
+  59.3,18,1, 60.2,25,1, 18.5,73.9,1, 23,72.6,1, 20.7,-103.3,1, 10.5,-66.9,1, 49.3,-123.1,1, 33.7,-84.4,1,
+  33.4,-112,1, 55,82.9,1, 41.3,69.3,1, 43.2,76.9,1, -36.8,174.8,1, -32,115.9,1, 59.9,30.3,1, 45.5,-73.6,1,
+  39.7,-105,1, 47.6,-122.3,1
+];
+
+let dayPixels = null;    // the Earth in daylight (RGBA numbers)
+let lightPixels = null;  // the city lights (only the red number is used)
+// sin / cos of every row (latitude) and column (longitude), so we don't repeat them for every pixel
+const rowSin = new Float32Array(TEX_H), rowCos = new Float32Array(TEX_H);
+const colSin = new Float32Array(TEX_W), colCos = new Float32Array(TEX_W);
+
+const earthCanvas = document.createElement("canvas");   // the finished flat map picture
+earthCanvas.width = TEX_W;
+earthCanvas.height = TEX_H;
+const earthImage = earthCanvas.getContext("2d").createImageData(TEX_W, TEX_H);
+let lastEarthUpdate = -1e9;
+
+// draws the daylight Earth and the city lights once, when the page starts
+function buildTextures() {
+  for (let y = 0; y < TEX_H; y++) {
+    const lat = (90 - (y + 0.5) / TEX_H * 180) * DEG;
+    rowSin[y] = Math.sin(lat);
+    rowCos[y] = Math.cos(lat);
+  }
+  for (let x = 0; x < TEX_W; x++) {
+    const lon = ((x + 0.5) / TEX_W * 360 - 180) * DEG;
+    colSin[x] = Math.sin(lon);
+    colCos[x] = Math.cos(lon);
+  }
+
+  // 1. daylight: blue ocean (darker near the poles) and green / sandy / white land
+  const dayCanvas = document.createElement("canvas");
+  dayCanvas.width = TEX_W;
+  dayCanvas.height = TEX_H;
+  const c = dayCanvas.getContext("2d");
+  const sea = c.createLinearGradient(0, 0, 0, TEX_H);
+  sea.addColorStop(0, "#1b4f8c");
+  sea.addColorStop(0.5, "#2a7fc1");
+  sea.addColorStop(1, "#1b4f8c");
+  c.fillStyle = sea;
+  c.fillRect(0, 0, TEX_W, TEX_H);
+
+  c.lineJoin = "round";
+  c.lineWidth = 1.5;
+  c.strokeStyle = "rgba(255, 255, 255, 0.35)";   // a light line along the coast
+  LAND_SHAPES.forEach((shape, n) => {
+    c.fillStyle = LAND_COLORS[n < LAND_COLORS.length ? n : 0];
+    c.beginPath();
+    for (let i = 0; i < shape.length; i += 2) {
+      const x = lonToX(shape[i], TEX_W);
+      const y = latToY(shape[i + 1], TEX_H);
+      if (i == 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    }
+    c.closePath();
+    c.fill();
+    c.stroke();
+  });
+  dayPixels = c.getImageData(0, 0, TEX_W, TEX_H).data;
+
+  // 2. city lights: a glow on every city plus little dots around it for the suburbs.
+  // The "random" numbers always come out the same, so the lights look the same every visit.
+  const lightCanvas = document.createElement("canvas");
+  lightCanvas.width = TEX_W;
+  lightCanvas.height = TEX_H;
+  const l = lightCanvas.getContext("2d");
+  l.fillStyle = "#000";
+  l.fillRect(0, 0, TEX_W, TEX_H);
+  l.globalCompositeOperation = "lighter";   // overlapping lights add up, like real cities
+  let seed = 7;
+  const random = () => { seed = seed * 16807 % 2147483647; return seed / 2147483647; };
+
+  for (let i = 0; i < CITIES.length; i += 3) {
+    const x = lonToX(CITIES[i + 1], TEX_W);
+    const y = latToY(CITIES[i], TEX_H);
+    const size = CITIES[i + 2];
+    const glow = l.createRadialGradient(x, y, 0, x, y, 3 + size * 3);
+    glow.addColorStop(0, "rgba(255, 255, 255, 0.9)");
+    glow.addColorStop(1, "rgba(255, 255, 255, 0)");
+    l.fillStyle = glow;
+    l.fillRect(x - 12, y - 12, 24, 24);
+
+    l.fillStyle = "rgba(255, 255, 255, 0.55)";
+    for (let k = 0; k < size * 14; k++) {
+      const angle = random() * Math.PI * 2;
+      const distance = random() ** 1.5 * size * 7;
+      l.fillRect(x + Math.cos(angle) * distance * 1.4, y + Math.sin(angle) * distance, 1, 1);
+    }
+  }
+  lightPixels = l.getImageData(0, 0, TEX_W, TEX_H).data;
+}
+
+// Works out the color of one pixel of the Earth.
+// i = where the pixel is in the pictures, cosSun = how high the sun is there
+// (1 = straight overhead, 0 = on the horizon, below 0 = night), the result goes into out[o..o+3]
+function shadePixel(i, cosSun, out, o) {
+  let night = (0.08 - cosSun) / 0.2;                 // 0 = day, 1 = night, in between = twilight
+  night = night < 0 ? 0 : night > 1 ? 1 : night;
+  const dim = 1 - 0.85 * night;                      // how much of the daylight color is left
+  const glow = lightPixels[i] / 255 * night;         // city lights only show at night
+  const dusk = night * (1 - night) * 4;              // biggest in the middle of twilight: a bit of orange
+
+  out[o]     = dayPixels[i]     * dim + 8  * night + 255 * glow + 50 * dusk;
+  out[o + 1] = dayPixels[i + 1] * dim + 14 * night + 200 * glow + 22 * dusk;
+  out[o + 2] = dayPixels[i + 2] * dim + 40 * night + 100 * glow;
+  out[o + 3] = 255;
+}
+
+// the point on Earth where the sun is straight overhead (in radians)
+function getSubsolarPoint(timeMs) {
+  const sun = getSunDirection(timeMs);
+  return {
+    lat: Math.asin(sun[2]),
+    lon: Math.atan2(sun[1], sun[0]) - satellite.gstime(new Date(timeMs))
+  };
+}
+
+// colors the whole flat map for the current time
+function updateEarthPicture() {
+  const sun = getSubsolarPoint(simTime);
+  const sinD = Math.sin(sun.lat), cosD = Math.cos(sun.lat);
+  const cosL = Math.cos(sun.lon), sinL = Math.sin(sun.lon);
+  const data = earthImage.data;
+  let o = 0;
+  for (let y = 0; y < TEX_H; y++) {
+    for (let x = 0; x < TEX_W; x++) {
+      // cos(angle between this spot and the sun)
+      const cosSun = rowSin[y] * sinD + rowCos[y] * cosD * (colCos[x] * cosL + colSin[x] * sinL);
+      shadePixel(o, cosSun, data, o);
+      o += 4;
+    }
+  }
+  earthCanvas.getContext("2d").putImageData(earthImage, 0, 0);
+}
+
+
+// ============================================================
+// drawing the map
+// ============================================================
+function drawGrid(ctx, w, h, dpr) {
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+  ctx.lineWidth = dpr;
+  ctx.beginPath();
+  for (let lon = -150; lon < 180; lon += 30) {
+    ctx.moveTo(lonToX(lon, w), 0);
+    ctx.lineTo(lonToX(lon, w), h);
+  }
+  for (let lat = -60; lat <= 60; lat += 30) {
+    ctx.moveTo(0, latToY(lat, h));
+    ctx.lineTo(w, latToY(lat, h));
+  }
+  ctx.stroke();
+}
+
+// the orange / blue line showing where the satellite goes
+function drawTrack(ctx, w, h, dpr, sat) {
+  const lastTime = simTime + orbitsToShow * sat.orbit.periodSeconds * 1000;
+  const sunColor = colors.sun;
+  const shadowColor = colors.ecl;
+  ctx.lineWidth = 1.8 * dpr;
+
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1];
+    const b = path[i];
+    if (b.time > lastTime) continue;              // too far in the future
+    if (Math.abs(a.lon - b.lon) > 180) continue;  // it wrapped around the map edge, a line here would cross the whole map
+
+    ctx.globalAlpha = b.time < simTime ? 0.3 : 0.95;  // faint = past
+    ctx.strokeStyle = b.sunlit ? sunColor : shadowColor;
+    ctx.beginPath();
+    ctx.moveTo(lonToX(a.lon, w), latToY(a.lat, h));
+    ctx.lineTo(lonToX(b.lon, w), latToY(b.lat, h));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// The dashed circle = everything the satellite can see up to the horizon.
+// We walk around the circle in 5 degree steps (spherical trigonometry).
+function drawFootprint(ctx, w, h, dpr, state) {
+  const rho = Math.acos(EARTH_RADIUS / (EARTH_RADIUS + state.alt)); // angle from the spot below it to the horizon
+  const lat0 = state.lat * DEG;
+
+  ctx.strokeStyle = colors.ink;
+  ctx.lineWidth = dpr;
+  ctx.setLineDash([4 * dpr, 4 * dpr]);
+  ctx.beginPath();
+
+  let previousLon = null;
+  for (let angle = 0; angle <= 360; angle += 5) {
+    const z = angle * DEG;
+    const lat = Math.asin(Math.sin(lat0) * Math.cos(rho) + Math.cos(lat0) * Math.sin(rho) * Math.cos(z));
+    const lon = state.lon + Math.atan2(
+      Math.sin(z) * Math.sin(rho) * Math.cos(lat0),
+      Math.cos(rho) - Math.sin(lat0) * Math.sin(lat)) / DEG;
+    const wrappedLon = ((lon + 540) % 360) - 180;
+
+    // start a new line if the circle goes off one side of the map
+    if (previousLon === null || Math.abs(wrappedLon - previousLon) > 180) {
+      ctx.moveTo(lonToX(wrappedLon, w), latToY(lat / DEG, h));
+    } else {
+      ctx.lineTo(lonToX(wrappedLon, w), latToY(lat / DEG, h));
+    }
+    previousLon = wrappedLon;
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawMap(now) {
+  loadColors();
+  const canvas = getEl("map-canvas");
+  const dpr = resizeCanvas(canvas);
+  const w = canvas.width;
+  const h = canvas.height;
+  const ctx = canvas.getContext("2d");
+  const selected = sats[selectedIndex];
+
+  // the Earth picture is redrawn 4 times a second, so the night side keeps moving
+  if (needsRedraw || now - lastEarthUpdate > 250) {
+    updateEarthPicture();
+    lastEarthUpdate = now;
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(earthCanvas, 0, 0, w, h);
+  drawGrid(ctx, w, h, dpr);
+  drawTrack(ctx, w, h, dpr, selected);
+
+  // Find every satellite, the ones that aren't selected get a grey dot.
+  // The selected one is updated every frame but the others only 4 times a
+  // second, because with 400 satellites phones were too slow otherwise.
+  const updateOthers = needsRedraw || now - lastOthersUpdate > 250;
+  if (updateOthers) lastOthersUpdate = now;
+
+  sats.forEach((sat, i) => {
+    if (i == selectedIndex || updateOthers) sat.state = getSatelliteState(sat, simTime);
+    sat.px = sat.state ? lonToX(sat.state.lon, w) : null;
+    sat.py = sat.state ? latToY(sat.state.lat, h) : null;
+
+    if (sat.state && i != selectedIndex) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.beginPath();
+      ctx.arc(sat.px, sat.py, 2.5 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  if (!selected.state) return;
+  drawFootprint(ctx, w, h, dpr, selected.state);
+
+  // the selected one: bigger circle with its name next to it
+  ctx.fillStyle = colors.bg;
+  ctx.strokeStyle = colors.ink;
+  ctx.lineWidth = 2 * dpr;
+  ctx.beginPath();
+  ctx.arc(selected.px, selected.py, 5 * dpr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 11 * dpr + "px system-ui, sans-serif";
+  ctx.lineWidth = 3 * dpr;                        // dark outline so the name can be read on any color
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
+  ctx.strokeText(selected.name, selected.px + 9 * dpr, selected.py - 8 * dpr);
+  ctx.fillStyle = colors.ink;
+  ctx.fillText(selected.name, selected.px + 9 * dpr, selected.py - 8 * dpr);
+}
+
+
+// ============================================================
+// the 3D globe
+// ============================================================
+// The Earth is drawn pixel by pixel into a small picture (380 x 380) and then stretched
+// to fit the canvas. The path and the satellite are drawn on top as lines.
+const GLOBE_SIZE = 380;
+const globeBuffer = document.createElement("canvas");
+globeBuffer.width = GLOBE_SIZE;
+globeBuffer.height = GLOBE_SIZE;
+const globeImage = globeBuffer.getContext("2d").createImageData(GLOBE_SIZE, GLOBE_SIZE);
+
+// what the camera looks at (radians), how far zoomed in, and how big the orbit is
+const globeView = { lat: 20 * DEG, lon: 0, zoom: 1, fit: 1.15 };
+let globeAxes = null;         // the camera directions used for the last picture
+let globeDirty = true;        // true when the user moved the globe
+let lastGlobeUpdate = -1e9;
+let globeFitFor = null;       // which satellite the zoom was fitted for
+
+// The 3 directions of the camera: C = pointing at the camera, E = to the right, N = up.
+// They are in "Earth coordinates" (x through lon 0, y through lon 90 east, z = north pole).
+function getGlobeAxes() {
+  const sinLat = Math.sin(globeView.lat), cosLat = Math.cos(globeView.lat);
+  const sinLon = Math.sin(globeView.lon), cosLon = Math.cos(globeView.lon);
+  return {
+    C: [cosLat * cosLon, cosLat * sinLon, sinLat],
+    E: [-sinLon, cosLon, 0],
+    N: [-sinLat * cosLon, -sinLat * sinLon, cosLat]
+  };
+}
+
+// lat / lon / height -> a spot on the globe canvas.
+// hidden = true when the Earth is in the way (we are looking at the other side)
+function projectGlobe(lat, lon, alt, axes, cx, cy, radius) {
+  const r = 1 + alt / EARTH_RADIUS;      // 1 = Earth’s surface, 2 = one Earth radius above it
+  const la = lat * DEG, lo = lon * DEG;
+  const x = r * Math.cos(la) * Math.cos(lo);
+  const y = r * Math.cos(la) * Math.sin(lo);
+  const z = r * Math.sin(la);
+  const depth = x * axes.C[0] + y * axes.C[1] + z * axes.C[2];
+  const right = x * axes.E[0] + y * axes.E[1] + z * axes.E[2];
+  const up = x * axes.N[0] + y * axes.N[1] + z * axes.N[2];
+  return {
+    x: cx + right * radius,
+    y: cy - up * radius,
+    hidden: depth < 0 && right * right + up * up < 1
+  };
+}
+
+// draws the round Earth into globeBuffer. radius = size of the Earth in buffer pixels
+function renderGlobeBall(axes, radius) {
+  const S = GLOBE_SIZE, mid = S / 2, data = globeImage.data;
+  const sun = getSubsolarPoint(simTime);
+  const sx = Math.cos(sun.lat) * Math.cos(sun.lon);   // direction of the sun
+  const sy = Math.cos(sun.lat) * Math.sin(sun.lon);
+  const sz = Math.sin(sun.lat);
+  const C = axes.C, E = axes.E, N = axes.N;
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const o = (y * S + x) * 4;
+      const px = (x + 0.5 - mid) / radius;     // position on the Earth’s disc, -1 to 1
+      const py = (mid - y - 0.5) / radius;
+      const r2 = px * px + py * py;
+      if (r2 >= 1) { data[o + 3] = 0; continue; }   // outside the Earth: see-through
+
+      // which spot on Earth is this pixel showing?
+      const pz = Math.sqrt(1 - r2);
+      const X = pz * C[0] + px * E[0] + py * N[0];
+      const Y = pz * C[1] + px * E[1] + py * N[1];
+      const Z = pz * C[2] + px * E[2] + py * N[2];
+      const lon = Math.atan2(Y, X) / DEG;
+      const lat = Math.asin(Math.max(-1, Math.min(1, Z))) / DEG;
+      const tx = Math.min(TEX_W - 1, ((lon + 180) / 360 * TEX_W) | 0);
+      const ty = Math.min(TEX_H - 1, ((90 - lat) / 180 * TEX_H) | 0);
+
+      shadePixel((ty * TEX_W + tx) * 4, X * sx + Y * sy + Z * sz, data, o);
+    }
+  }
+  globeBuffer.getContext("2d").putImageData(globeImage, 0, 0);
+}
+
+// the dashed circle on the ground, same maths as drawFootprint()
+function drawGlobeFootprint(ctx, dpr, state, axes, cx, cy, radius) {
+  const rho = Math.acos(EARTH_RADIUS / (EARTH_RADIUS + state.alt));
+  const lat0 = state.lat * DEG;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.75)";
+  ctx.lineWidth = dpr;
+  ctx.setLineDash([4 * dpr, 4 * dpr]);
+
+  let previous = null;
+  for (let angle = 0; angle <= 360; angle += 5) {
+    const z = angle * DEG;
+    const lat = Math.asin(Math.sin(lat0) * Math.cos(rho) + Math.cos(lat0) * Math.sin(rho) * Math.cos(z));
+    const lon = state.lon + Math.atan2(
+      Math.sin(z) * Math.sin(rho) * Math.cos(lat0),
+      Math.cos(rho) - Math.sin(lat0) * Math.sin(lat)) / DEG;
+    const point = projectGlobe(lat / DEG, lon, 0, axes, cx, cy, radius);
+    if (previous && !previous.hidden && !point.hidden) {
+      ctx.beginPath();
+      ctx.moveTo(previous.x, previous.y);
+      ctx.lineTo(point.x, point.y);
+      ctx.stroke();
+    }
+    previous = point;
+  }
+  ctx.setLineDash([]);
+}
+
+function drawGlobe(now) {
+  const canvas = getEl("globe-canvas");
+  const dpr = resizeCanvas(canvas);
+  const w = canvas.width, h = canvas.height;
+  const ctx = canvas.getContext("2d");
+  const sat = sats[selectedIndex];
+  const side = Math.min(w, h);
+
+  // new satellite picked: zoom so its whole orbit fits on screen
+  if (globeFitFor !== sat) {
+    globeFitFor = sat;
+    globeView.fit = Math.max(1.15, 1 + sat.orbit.apogeeAlt / EARTH_RADIUS);
+    globeView.zoom = 1;
+    globeDirty = true;
+  }
+
+  // The Earth is only redrawn about 12 times a second (it is the slow part).
+  // The path and the satellite use the same camera as the last Earth picture so they always line up.
+  if (globeDirty || needsRedraw || now - lastGlobeUpdate > 80) {
+    if (getEl("follow-box").checked && sat.state) {
+      globeView.lat = sat.state.lat * DEG;
+      globeView.lon = sat.state.lon * DEG;
+    }
+    globeAxes = getGlobeAxes();
+    renderGlobeBall(globeAxes, GLOBE_SIZE * 0.45 * globeView.zoom / globeView.fit);
+    lastGlobeUpdate = now;
+    globeDirty = false;
+  }
+
+  const cx = w / 2, cy = h / 2;
+  const radius = side * 0.45 * globeView.zoom / globeView.fit;   // Earth’s size in canvas pixels
+
+  ctx.fillStyle = "#070c18";
+  ctx.fillRect(0, 0, w, h);
+
+  // a thin blue glow around the Earth, like the atmosphere seen from space
+  const halo = ctx.createRadialGradient(cx, cy, radius * 0.97, cx, cy, radius * 1.1);
+  halo.addColorStop(0, "rgba(110, 180, 255, 0.5)");
+  halo.addColorStop(1, "rgba(110, 180, 255, 0)");
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius * 1.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(globeBuffer, cx - side / 2, cy - side / 2, side, side);
+
+  // the path: gold in sunlight, violet in shadow, faint where it has already been
+  const lastTime = simTime + orbitsToShow * sat.orbit.periodSeconds * 1000;
+  ctx.lineWidth = 2.2 * dpr;
+  let previous = null;
+  for (const point of path) {
+    if (point.time > lastTime) break;
+    const spot = projectGlobe(point.lat, point.lon, point.alt, globeAxes, cx, cy, radius);
+    if (previous && !previous.hidden && !spot.hidden) {
+      ctx.globalAlpha = point.time < simTime ? 0.3 : 1;
+      ctx.strokeStyle = point.sunlit ? colors.sun : colors.ecl;
+      ctx.beginPath();
+      ctx.moveTo(previous.x, previous.y);
+      ctx.lineTo(spot.x, spot.y);
+      ctx.stroke();
+    }
+    previous = spot;
+  }
+  ctx.globalAlpha = 1;
+
+  // the other satellites: small white dots
+  ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+  for (const other of sats) {
+    if (other === sat || !other.state) continue;
+    const spot = projectGlobe(other.state.lat, other.state.lon, other.state.alt, globeAxes, cx, cy, radius);
+    if (spot.hidden) continue;
+    ctx.beginPath();
+    ctx.arc(spot.x, spot.y, 2 * dpr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // the selected satellite, with a line straight down to the ground below it
+  const state = sat.state;
+  if (!state) return;
+  drawGlobeFootprint(ctx, dpr, state, globeAxes, cx, cy, radius);
+  const spot = projectGlobe(state.lat, state.lon, state.alt, globeAxes, cx, cy, radius);
+  const ground = projectGlobe(state.lat, state.lon, 0, globeAxes, cx, cy, radius);
+  if (spot.hidden) return;
+
+  if (!ground.hidden) {
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
+    ctx.lineWidth = dpr;
+    ctx.beginPath();
+    ctx.moveTo(spot.x, spot.y);
+    ctx.lineTo(ground.x, ground.y);
+    ctx.stroke();
+  }
+  ctx.fillStyle = colors.bg;
+  ctx.strokeStyle = colors.ink;
+  ctx.lineWidth = 2 * dpr;
+  ctx.beginPath();
+  ctx.arc(spot.x, spot.y, 5 * dpr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = 12 * dpr + "px system-ui, sans-serif";
+  ctx.lineWidth = 3 * dpr;
+  ctx.strokeStyle = "rgba(0, 0, 0, 0.8)";
+  ctx.strokeText(sat.name, spot.x + 9 * dpr, spot.y - 8 * dpr);
+  ctx.fillStyle = colors.ink;
+  ctx.fillText(sat.name, spot.x + 9 * dpr, spot.y - 8 * dpr);
+}
+
+
+// ============================================================
+// the info panels on the right
+// ============================================================
+
+// rows = list of [label, value, small explanation (optional)]
+function makeRows(rows) {
+  return rows.map(([label, value, hint]) =>
+    `<dt>${label}${hint ? `<small>${hint}</small>` : ""}</dt><dd>${value}</dd>`
+  ).join("");
+}
+
+function updateLivePanel() {
+  const state = sats[selectedIndex].state;
+
+  let clockText = formatDateTime(simTime, 19) + " UTC";
+  if (Math.abs(simTime - Date.now()) >= 2000) clockText += " (simulated time)";
+  getEl("clock").textContent = clockText;
+
+  if (!state) {
+    getEl("live-info").innerHTML = makeRows([["Status", "Could not calculate position", "The data may be too old, or the satellite has decayed"]]);
+    return;
+  }
+
+  const seeRadius = EARTH_RADIUS * Math.acos(EARTH_RADIUS / (EARTH_RADIUS + state.alt));
+  const sunText = state.sunlit ? '<span class="sun">In sunlight</span>' : '<span class="ecl">In Earth’s shadow</span>';
+
+  getEl("live-info").innerHTML = makeRows([
+    ["Latitude", state.lat.toFixed(3) + "°", "north (+) or south (-)"],
+    ["Longitude", state.lon.toFixed(3) + "°", "east (+) or west (-)"],
+    ["Height above Earth", state.alt.toFixed(1) + " km"],
+    ["Speed", state.speed.toFixed(3) + " km/s"],
+    ["Area it can see", "radius " + seeRadius.toFixed(0) + " km", "the dashed circle on the map"],
+    ["Sun or shadow", sunText]
+  ]);
+}
+
+function showOrbitPanel(orbit) {
+  getEl("orbit-info").innerHTML = makeRows([
+    ["Orbit type", orbit.type],
+    ["Tilt", orbit.inclination.toFixed(1) + "°", "0° = above the equator, 90° = above the poles"],
+    ["Twist (RAAN)", orbit.raan.toFixed(1) + "°", "which way the tilted orbit is turned around Earth"],
+    ["How oval", orbit.eccentricity.toFixed(4), "0 = a perfect circle"],
+    ["Lowest point position", orbit.argPerigee.toFixed(1) + "°", "where along the orbit it is closest to Earth"],
+    ["Spot on its orbit", orbit.meanAnomaly.toFixed(1) + "°", "where it was on the orbit when the data was made"],
+    ["Orbits per day", orbit.revsPerDay.toFixed(2)],
+    ["Time for one orbit", (orbit.periodSeconds / 60).toFixed(1) + " min"],
+    ["Distance from Earth’s center", orbit.semiMajorAxis.toFixed(0) + " km", "on average"],
+    ["Lowest height", orbit.perigeeAlt.toFixed(0) + " km"],
+    ["Highest height", orbit.apogeeAlt.toFixed(0) + " km"]
+  ]);
+}
+
+// nextOrbit = the path points for the next 1 orbit
+function showGroundPathPanel(orbit, nextOrbit) {
+  // count the sunlit points and the longest run of points in shadow
+  let sunlitCount = 0;
+  let shadowRun = 0;
+  let longestShadow = 0;
+  for (const point of nextOrbit) {
+    if (point.sunlit) {
+      sunlitCount++;
+      shadowRun = 0;
+    } else {
+      shadowRun++;
+      longestShadow = Math.max(longestShadow, shadowRun);
+    }
+  }
+
+  const direction = orbit.shift > 0 ? "west" : "east";
+  const sunlitText = nextOrbit.length ? (100 * sunlitCount / nextOrbit.length).toFixed(0) + " %" : "-";
+  // points are 1/120 (or 1/360) of an orbit apart, so this turns a point count into minutes
+  const shadowText = longestShadow ? (longestShadow * orbit.periodSeconds / pointsPerOrbit(orbit) / 60).toFixed(1) + " min" : "none";
+
+  getEl("ground-path-info").innerHTML = makeRows([
+    ["Path shift each lap", Math.abs(orbit.shift).toFixed(1) + "° " + direction, "Earth turns underneath, so each lap is drawn this far over on the map"],
+    ["In sunlight (next lap)", sunlitText],
+    ["Longest time in shadow", shadowText]
+  ]);
+}
+
+// finds the places where the path goes from south to north over the equator
+function showEquatorTable() {
+  const crossings = [];
+
+  for (let i = 1; i < path.length && crossings.length < 6; i++) {
+    const a = path[i - 1];
+    const b = path[i];
+    if (Math.abs(a.lon - b.lon) > 180) continue;   // jumped across the map edge
+    if (!(a.lat < 0 && b.lat >= 0)) continue;      // not going south -> north
+
+    // the exact crossing is somewhere between a and b, so we guess it with a straight line
+    const fraction = -a.lat / (b.lat - a.lat);
+    const time = a.time + fraction * (b.time - a.time);
+    if (time < simTime) continue;                  // already happened
+
+    crossings.push({ time: time, lon: a.lon + fraction * (b.lon - a.lon) });
+  }
+
+  let html = "<tr><th>Time (UTC)</th><th>From now</th><th>Longitude</th></tr>";
+  if (crossings.length == 0) {
+    html += "<tr><td colspan=3>none in the next 6 orbits</td></tr>";
+  }
+  for (const c of crossings) {
+    html += `<tr><td>${formatDateTime(c.time, 16).slice(5)}</td>` +
+            `<td>${((c.time - simTime) / 60000).toFixed(0)} min</td>` +
+            `<td>${c.lon.toFixed(1)}°</td></tr>`;
+  }
+  getEl("equator-table").innerHTML = html;
+}
+
+// the older the TLE, the less we can trust the position
+function showDataAgePanel(sat) {
+  const ageDays = (simTime - sat.epoch) / 86400000;
+  let advice = "The data is fresh enough.";
+  let cssClass = "";
+
+  if (ageDays < -1) {
+    advice = "The clock is set to before the data was made, so the result is not accurate.";
+    cssClass = "bad";
+  } else if (ageDays > 30) {
+    advice = "The data is old (over 30 days). Positions could be off by a lot. Load newer data.";
+    cssClass = "bad";
+  } else if (ageDays > 14) {
+    advice = "The data is getting old. OK for a rough path, not for exact times.";
+    cssClass = "sun";
+  }
+
+  getEl("data-age-info").innerHTML = makeRows([
+    ["Data was made on", formatDateTime(sat.epoch, 16) + " UTC"],
+    ["How old the data is", ageDays.toFixed(1) + " days", "measured at the time shown on the clock"]
+  ]) + `<p class="${cssClass}">${advice}</p>`;
+}
+
+// simple line chart of one value ("alt" or "speed") from chartData
+function drawChart(canvasId, key, decimals) {
+  const canvas = getEl(canvasId);
+  const dpr = resizeCanvas(canvas);
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  const leftSpace = 46 * dpr;  // room for the numbers on the left
+  const pad = 12 * dpr;
+
+  ctx.clearRect(0, 0, w, h);
+  const values = chartData.map(point => point[key]);
+  if (values.length < 2) return;
+
+  const lowest = Math.min(...values);
+  let highest = Math.max(...values);
+  if (highest - lowest < 1e-6) highest = lowest + 1; // flat line, don't divide by 0
+
+  ctx.strokeStyle = colors.ink;
+  ctx.lineWidth = 1.5 * dpr;
+  ctx.beginPath();
+  values.forEach((value, i) => {
+    const x = leftSpace + i / (values.length - 1) * (w - leftSpace - 4 * dpr);
+    const y = pad + (1 - (value - lowest) / (highest - lowest)) * (h - 2 * pad);
+    if (i == 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // highest and lowest number on the left
+  ctx.fillStyle = colors.dim;
+  ctx.font = 10 * dpr + "px system-ui, sans-serif";
+  ctx.fillText(highest.toFixed(decimals), 3 * dpr, pad + 8 * dpr);
+  ctx.fillText(lowest.toFixed(decimals), 3 * dpr, h - pad);
+}
+
+function updateInfoPanels() {
+  const sat = sats[selectedIndex];
+  const periodMs = sat.orbit.periodSeconds * 1000;
+
+  const nextOrbit = path.filter(p => p.time >= simTime && p.time <= simTime + periodMs);
+  chartData = path.filter(p => p.time >= simTime && p.time <= simTime + orbitsToShow * periodMs);
+
+  showOrbitPanel(sat.orbit);
+  showGroundPathPanel(sat.orbit, nextOrbit);
+  showEquatorTable();
+  showDataAgePanel(sat);
+  drawChart("altitude-chart", "alt", 0);
+  drawChart("speed-chart", "speed", 2);
+}
+
+
+// ============================================================
+// main loop (runs every frame)
+// ============================================================
+function animationLoop(now) {
+  let timePassed = now - lastFrame;
+  lastFrame = now;
+  // If the phone was in the background timePassed is huge. At normal speed that
+  // keeps the clock correct, but at fast speeds it would jump ahead, so cap it.
+  if (timePassed > 1000 && speed > 1) timePassed = 1000;
+  if (!paused) simTime += timePassed * speed;
+  if (currentTab != "tracker") { requestAnimationFrame(animationLoop); return; }   // other tabs are open, nothing to draw here
+
+  // the path is expensive to calculate so only 4 times a second (or when something changed)
+  if (needsRedraw || now - lastPathUpdate > 250) {
+    path = calculatePath(sats[selectedIndex], simTime);
+    lastPathUpdate = now;
+  }
+
+  drawMap(now);
+  drawGlobe(now);
+
+  // text panels: live info 5 times a second, the big ones about once a second
+  const panelDue = now - lastPanelUpdate > 200;
+  if (needsRedraw || panelDue) updateLivePanel();
+  if (needsRedraw || (panelDue && now % 1000 < 250)) updateInfoPanels();
+  if (panelDue) lastPanelUpdate = now;
+
+  needsRedraw = false;
+  requestAnimationFrame(animationLoop);
+}
+
+
+// ============================================================
+// buttons and inputs
+// ============================================================
+getEl("pause-button").onclick = event => {
+  paused = !paused;
+  event.target.textContent = paused ? "Play" : "Pause";
+  event.target.setAttribute("aria-pressed", paused);
+};
+
+getEl("speed-select").onchange = event => {
+  speed = Number(event.target.value);
+};
+
+getEl("orbits-select").onchange = event => {
+  orbitsToShow = Number(event.target.value);
+  needsRedraw = true;
+};
+
+getEl("now-button").onclick = () => {
+  simTime = Date.now();
+  speed = 1;
+  getEl("speed-select").value = 1;
+  needsRedraw = true;
+};
+
+getEl("epoch-button").onclick = () => {
+  simTime = sats[selectedIndex].epoch;
+  needsRedraw = true;
+};
+
+getEl("satellite-select").onchange = event => {
+  selectedIndex = Number(event.target.value);
+  needsRedraw = true;
+};
+
+// clicking the map picks the closest satellite
+getEl("map-canvas").onclick = event => {
+  const canvas = event.target;
+  const rect = canvas.getBoundingClientRect();
+  const scale = canvas.width / rect.width;
+  const clickX = (event.clientX - rect.left) * scale;
+  const clickY = (event.clientY - rect.top) * scale;
+
+  let closest = -1;
+  // how close you have to tap (in CSS pixels), fingers are less exact than a mouse
+  const tapRadius = matchMedia("(pointer: coarse)").matches ? 24 : 14;
+  let closestDistance = tapRadius * (devicePixelRatio || 1);
+
+  sats.forEach((sat, i) => {
+    if (sat.px == null) return;
+    const distance = Math.hypot(sat.px - clickX, sat.py - clickY);
+    if (distance < closestDistance) {
+      closestDistance = distance;
+      closest = i;
+    }
+  });
+
+  if (closest >= 0) {
+    selectedIndex = closest;
+    getEl("satellite-select").value = closest;
+    needsRedraw = true;
+  }
+};
+
+// the big box: pasted TLE / OMM JSON, a NORAD number, a launch ID or a name
+getEl("search-button").onclick = () => {
+  const text = getEl("search-box").value.trim();
+  if (text == "") return;
+
+  if (/^\s*1 \d{5}/m.test(text) || /^\s*[\[{]/.test(text)) {
+    loadSatellites(parseAnyText(text), "pasted data");     // pasted data, no internet needed
+  } else if (/^\d{1,9}$/.test(text)) {
+    downloadSatellites("CATNR=" + text);                   // only digits = NORAD number
+  } else if (/^\d{4}-\d{3}[A-Za-z]{0,3}$/.test(text)) {
+    downloadSatellites("INTDES=" + text.toUpperCase());    // like 1998-067A = launch ID
+  } else {
+    downloadSatellites("NAME=" + encodeURIComponent(text)); // anything else = a name
+  }
+};
+
+getEl("file-input").onchange = async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  loadSatellites(parseAnyText(await file.text()), "file");
+  event.target.value = ""; // so picking the same file again still works
+};
+
+getEl("load-group-button").onclick = () => {
+  downloadSatellites("GROUP=" + getEl("group-select").value);
+};
+
+// ---- the globe: drag to turn, scroll or pinch to zoom ----
+const globeCanvas = getEl("globe-canvas");
+const touches = new Map();   // fingers (or the mouse) that are pressing on the globe
+let pinchDistance = 0;
+
+const getPinchDistance = () => {
+  const [a, b] = [...touches.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+};
+const limitZoom = () => { globeView.zoom = Math.max(0.3, Math.min(8, globeView.zoom)); };
+
+globeCanvas.onpointerdown = event => {
+  globeCanvas.setPointerCapture(event.pointerId);
+  touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (touches.size == 2) pinchDistance = getPinchDistance();
+};
+
+globeCanvas.onpointermove = event => {
+  const before = touches.get(event.pointerId);
+  if (!before) return;
+  const after = { x: event.clientX, y: event.clientY };
+  touches.set(event.pointerId, after);
+
+  if (touches.size == 1) {
+    // one finger: turn the Earth. Dividing by the Earth’s size on screen turns pixels into angles.
+    const rect = globeCanvas.getBoundingClientRect();
+    const earthSize = Math.min(rect.width, rect.height) * 0.45 * globeView.zoom / globeView.fit;
+    globeView.lon -= (after.x - before.x) / earthSize / Math.max(Math.cos(globeView.lat), 0.25);
+    globeView.lat += (after.y - before.y) / earthSize;
+    globeView.lat = Math.max(-85 * DEG, Math.min(85 * DEG, globeView.lat));
+    getEl("follow-box").checked = false;   // you took control, so stop following
+  } else if (touches.size == 2) {
+    // two fingers: pinch to zoom
+    const distance = getPinchDistance();
+    if (pinchDistance > 0) globeView.zoom *= distance / pinchDistance;
+    pinchDistance = distance;
+    limitZoom();
+  }
+  globeDirty = true;
+};
+
+globeCanvas.onpointerup = globeCanvas.onpointercancel = event => touches.delete(event.pointerId);
+
+globeCanvas.addEventListener("wheel", event => {
+  event.preventDefault();   // zoom the globe, don't scroll the page
+  globeView.zoom *= Math.exp(-event.deltaY * 0.0015);
+  limitZoom();
+  globeDirty = true;
+}, { passive: false });
+
+getEl("globe-reset").onclick = () => {
+  globeView.zoom = 1;
+  getEl("follow-box").checked = true;
+  globeDirty = true;
+};
+
+window.addEventListener("resize", () => {
+  needsRedraw = true;
+});
+
+
+// ============================================================
+// start: load the built-in examples
+// ============================================================
+// real ISS TLE from 2019 (we recalculate the last digit with checksum())
+let issLine1 = "1 25544U 98067A   19343.69339541  .00001764  00000-0  38792-4 0  999";
+let issLine2 = "2 25544  51.6439 211.2001 0007417  17.6667  85.6398 15.5010347219919";
+issLine1 = issLine1.slice(0, 68) + checksum(issLine1);
+issLine2 = issLine2.slice(0, 68) + checksum(issLine2);
+
+loadSatellites({
+  out: [
+    makeDemoSatellite(0, "DEMO LEO", 53, 40, 0.0005, 90, 0, 15.2),
+    makeDemoSatellite(1, "DEMO SSO", 98.6, 120, 0.001, 90, 0, 14.6),
+    makeDemoSatellite(2, "DEMO MOLNIYA", 63.4, 200, 0.74, 270, 0, 2.006),
+    makeDemoSatellite(3, "DEMO GPS-LIKE", 55, 280, 0.005, 0, 120, 2.0057),
+    makeDemoSatellite(4, "DEMO GEO", 0.05, 0, 0.0002, 0, 255, 1.0027),
+    makeSatellite("ISS (2019 TLE)", issLine1, issLine2)
+  ],
+  bad: 0
+}, "built-in examples (made-up orbits, plus one real ISS from 2019)");
+
+buildTextures();   // draw the Earth pictures once before the first frame
+requestAnimationFrame(animationLoop);
+</script>
+<script>
+// ============================================================
+// launch engine - part 1: constants, atmosphere, sites, vehicles
+// (plain JavaScript, no page needed, so it can be tested on its own)
+// ============================================================
+const L_MU = 3.986004418e14;      // Earth's gravity constant (m^3/s^2)
+const L_RE = 6378137;             // Earth's equatorial radius (m)
+const L_G0 = 9.80665;             // standard gravity (m/s^2)
+const L_OMEGA = 7.2921159e-5;     // Earth's spin (rad/s)
+const L_DEG = Math.PI / 180;
+const L_F = 1 / 298.257223563;    // flattening
+const L_J2 = 1.08263e-3;
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+// ---- atmosphere (US Standard Atmosphere 1976 up to 86 km, a simple fade above) ----
+const ATM_LAYERS = [ // [base height km, base temperature K, lapse rate K/km, base pressure Pa]
+  [0, 288.15, -6.5, 101325], [11, 216.65, 0, 22632.06], [20, 216.65, 1.0, 5474.889], [32, 228.65, 2.8, 868.0187],
+  [47, 270.65, 0, 110.9063], [51, 270.65, -2.8, 66.93887], [71, 214.65, -2.0, 3.956420]
+];
+function atmosphere(hMeters) {
+  const hk = Math.max(0, hMeters) / 1000;
+  if (hk > 86) {                                     // above 86 km: thin, drag is almost zero
+    const rho = 6.958e-6 * Math.exp(-(hk - 86) / 7);
+    return { rho: rho, p: 0.3734 * Math.exp(-(hk - 86) / 7), a: 295 };
+  }
+  let layer = ATM_LAYERS[0];
+  for (const l of ATM_LAYERS) if (hk >= l[0]) layer = l;
+  const [hb, Tb, lapse, pb] = layer;
+  const T = Tb + lapse * (hk - hb);
+  const p = lapse == 0 ? pb * Math.exp(-L_G0 * (hk - hb) * 1000 / (287.053 * Tb))
+                       : pb * Math.pow(T / Tb, -L_G0 / (287.053 * lapse / 1000));
+  return { rho: p / (287.053 * T), p: p, a: Math.sqrt(1.4 * 287.053 * T) };
+}
+// drag coefficient against Mach number (typical slender launcher)
+const CD_TABLE = [[0, 0.30], [0.7, 0.32], [0.95, 0.5], [1.1, 0.68], [1.4, 0.6], [2, 0.45], [3, 0.33], [5, 0.26], [8, 0.22], [30, 0.2]];
+function dragCoefficient(mach) {
+  if (mach <= CD_TABLE[0][0]) return CD_TABLE[0][1];
+  for (let i = 1; i < CD_TABLE.length; i++) {
+    if (mach <= CD_TABLE[i][0]) {
+      const [m0, c0] = CD_TABLE[i - 1], [m1, c1] = CD_TABLE[i];
+      return c0 + (c1 - c0) * (mach - m0) / (m1 - m0);
+    }
+  }
+  return CD_TABLE[CD_TABLE.length - 1][1];
+}
+function surfaceRadius(latRad) {                    // distance from Earth's centre to the surface (m)
+  const s = Math.sin(latRad);
+  return L_RE * (1 - L_F * s * s);
+}
+
+// ---- launch sites: latitude, longitude, allowed launch azimuths (degrees clockwise from north) ----
+// Azimuth limits are range-safety corridors, rounded public numbers. "dogleg" = a turn after liftoff is allowed.
+const SITES = {
+  shar:  { name: 'Satish Dhawan Space Centre, Sriharikota', short: 'Sriharikota', country: 'India',
+           lat: 13.72, lon: 80.23, maxDogleg: 55, az: [[98, 140]], note: 'Polar orbits need a dog-leg turn around Sri Lanka' },
+  kourou: { name: 'Guiana Space Centre, Kourou', short: 'Kourou', country: 'France / ESA',
+           lat: 5.24, lon: -52.77, maxDogleg: 15, az: [[349.5, 360], [0, 93.5]], note: 'Closest to the equator of these sites' },
+  ccsfs: { name: 'Cape Canaveral Space Force Station', short: 'Cape Canaveral', country: 'USA',
+           lat: 28.56, lon: -80.58, maxDogleg: 15, az: [[35, 120]], note: 'Launches go out over the Atlantic' },
+  vsfb:  { name: 'Vandenberg Space Force Base', short: 'Vandenberg', country: 'USA',
+           lat: 34.63, lon: -120.61, maxDogleg: 30, az: [[140, 260]], note: 'South-going launches over the Pacific for polar orbits' },
+  mahia: { name: 'Mahia Peninsula (Rocket Lab LC-1)', short: 'Mahia', country: 'New Zealand',
+           lat: -39.26, lon: 177.86, maxDogleg: 30, az: [[30, 135], [150, 240]], note: 'Approximate corridor, southern hemisphere' }
+};
+
+// ---- launch vehicles (public numbers, rounded; see the "Published capacity" table in the page) ----
+// stage: dry mass (kg), prop (kg), thrustVac (N) or burnTime (s), ispVac / ispSl (s), count (identical units),
+//        start: {ref:'liftoff' or a stage id, delay s}, sepDelay (s after burnout until the empty stage drops off)
+const VEHICLES = {
+  falcon9: {
+    name: 'Falcon 9 Block 5 (expendable)', short: 'Falcon 9', country: 'USA', sites: ['ccsfs', 'vsfb'],
+    diameter: 3.66, areaFactor: 1, restart: true, fairing: { mass: 1900, alt: 110000 },
+    stages: [
+      { id: 's1', dry: 25600, prop: 395700, thrustVac: 8227e3, ispVac: 311, ispSl: 282, start: { ref: 'liftoff', delay: 0 }, sepDelay: 3, gLimit: 3.8 },
+      { id: 's2', dry: 4000, prop: 107500, thrustVac: 934e3, ispVac: 348, ispSl: 300, start: { ref: 's1', delay: 3 }, sepDelay: 0 }],
+    guide: { closedFrom: 's2', kickDeg: 3, vKick: 30, tKick: 5 },
+    published: { leo: { kg: 22800, altKm: 200, incDeg: 28.5 }, gto: { kg: 8300, perigeeKm: 185, apogeeKm: 35786, incDeg: 27 } }
+  },
+  pslv: {
+    name: 'PSLV-XL', short: 'PSLV-XL', country: 'India', sites: ['shar'],
+    diameter: 2.8, areaFactor: 1.9, restart: true, fairing: { mass: 1150, alt: 115000 },
+    stages: [
+      { id: 'ps1', dry: 30200, prop: 138200, burnTime: 98, ispVac: 269, ispSl: 237, start: { ref: 'liftoff', delay: 0 }, sepDelay: 2 },
+      { id: 'so_a', dry: 2850, prop: 12200, burnTime: 49, ispVac: 269, ispSl: 240, count: 2, start: { ref: 'liftoff', delay: 0 }, sepDelay: 2 },
+      { id: 'so_b', dry: 2850, prop: 12200, burnTime: 49, ispVac: 269, ispSl: 240, count: 4, start: { ref: 'liftoff', delay: 25 }, sepDelay: 2 },
+      { id: 'ps2', dry: 5000, prop: 41500, thrustVac: 803.7e3, ispVac: 293, ispSl: 260, start: { ref: 'ps1', delay: 4 }, sepDelay: 2 },
+      { id: 'ps3', dry: 1000, prop: 7600, burnTime: 108, ispVac: 295, ispSl: 295, start: { ref: 'ps2', delay: 3 }, sepDelay: 2 },
+      { id: 'ps4', dry: 920, prop: 2500, thrustVac: 14.66e3, ispVac: 308, ispSl: 308, start: { ref: 'ps3', delay: 6 }, sepDelay: 0 }],
+    guide: { closedFrom: 'ps3', kickDeg: 8, vKick: 30, tKick: 5 },
+    published: { leo: { kg: 3800, altKm: 200, incDeg: 30 }, sso: { kg: 1750, altKm: 620, incDeg: 97.8 }, gto: { kg: 1425, perigeeKm: 284, apogeeKm: 20650, incDeg: 18 } }
+  },
+  lvm3: {
+    name: 'LVM3', short: 'LVM3', country: 'India', sites: ['shar'],
+    diameter: 4.0, areaFactor: 2.1, restart: false, fairing: { mass: 2700, alt: 115000 },
+    stages: [
+      { id: 's200', dry: 31000, prop: 205000, burnTime: 130, ispVac: 274.5, ispSl: 227, count: 2, start: { ref: 'liftoff', delay: 0 }, sepDelay: 19 },
+      { id: 'l110', dry: 9000, prop: 116000, burnTime: 200, ispVac: 295, ispSl: 262, start: { ref: 'liftoff', delay: 110 }, sepDelay: 2 },
+      { id: 'c25', dry: 5000, prop: 28000, thrustVac: 190e3, ispVac: 443, ispSl: 300, start: { ref: 'l110', delay: 3 }, sepDelay: 0 }],
+    guide: { closedFrom: 'c25', kickDeg: 0.5, vKick: 30, tKick: 5 },
+    published: { leo: { kg: 8000, altKm: 600, incDeg: 13.7 }, gto: { kg: 4000, perigeeKm: 180, apogeeKm: 36000, incDeg: 18 } }
+  },
+  ariane62: {
+    name: 'Ariane 62', short: 'Ariane 62', country: 'Europe', sites: ['kourou'],
+    diameter: 5.4, areaFactor: 1.6, restart: true, fairing: { mass: 2900, alt: 110000 },
+    stages: [
+      { id: 'core', dry: 17000, prop: 140000, thrustVac: 1370e3, ispVac: 432, ispSl: 318, start: { ref: 'liftoff', delay: 0 }, sepDelay: 3 },
+      { id: 'p120', dry: 13000, prop: 142000, thrustVac: 3.5e6, ispVac: 278.5, ispSl: 250, count: 2, start: { ref: 'liftoff', delay: 7 }, sepDelay: 3 },
+      { id: 'ulpm', dry: 8000, prop: 31000, thrustVac: 180e3, ispVac: 457, ispSl: 300, start: { ref: 'core', delay: 8 }, sepDelay: 0 }],
+    guide: { closedFrom: 'ulpm', kickDeg: 6, vKick: 60, tKick: 5 },
+    published: { leo: { kg: 10350, altKm: 400, incDeg: 51.6 }, gto: { kg: 4500, perigeeKm: 250, apogeeKm: 35786, incDeg: 6 }, sso: { kg: 7000, altKm: 800, incDeg: 98.6 } }
+  },
+  electron: {
+    name: 'Electron (with kick stage)', short: 'Electron', country: 'USA / New Zealand', sites: ['mahia'],
+    diameter: 1.2, areaFactor: 1, restart: true, fairing: { mass: 44, alt: 110000 },
+    stages: [
+      { id: 's1', dry: 950, prop: 9300, thrustVac: 234e3, ispVac: 317, ispSl: 303, start: { ref: 'liftoff', delay: 0 }, sepDelay: 2 },
+      { id: 's2', dry: 250, prop: 2000, thrustVac: 25.8e3, ispVac: 343, ispSl: 300, start: { ref: 's1', delay: 3 }, sepDelay: 0 },
+      { id: 'kick', dry: 50, prop: 150, thrustVac: 0.4e3, ispVac: 310, ispSl: 310, start: { ref: 's2', delay: 5 }, sepDelay: 0 }],
+    guide: { closedFrom: 's2', kickDeg: 16, vKick: 30, tKick: 12 },
+    published: { leo: { kg: 300, altKm: 500, incDeg: 45 }, sso: { kg: 200, altKm: 500, incDeg: 97.4 } }
+  }
+};
+
+// ============================================================
+// launch engine - part 2: orbit helpers and the ascent simulation
+// ============================================================
+function vCircular(rMeters) { return Math.sqrt(L_MU / rMeters); }
+
+// orbit from a state (r, radial speed, tangential speed), all SI. Returns perigee / apogee radius in metres.
+function orbitFromState(r, vr, vt) {
+  const energy = (vr * vr + vt * vt) / 2 - L_MU / r;
+  const h = r * vt;
+  if (energy >= 0) return { a: Infinity, e: 1, rp: r, ra: Infinity, energy };
+  const a = -L_MU / (2 * energy);
+  const e = Math.sqrt(Math.max(0, 1 + 2 * energy * h * h / (L_MU * L_MU)));
+  return { a, e, rp: a * (1 - e), ra: a * (1 + e), energy };
+}
+
+// inclination for a sun-synchronous orbit (circular), using the J2 turn of the orbit plane
+function ssoInclination(altKm) {
+  const a = (L_RE / 1000 + altKm);                       // km
+  const n = Math.sqrt(398600.4418 / (a * a * a));
+  const rateNeeded = 2 * Math.PI / (365.2422 * 86400);   // plane must turn once a year, eastwards
+  const c = -rateNeeded / (1.5 * L_J2 * Math.pow(6378.137 / a, 2) * n);
+  return Math.acos(clamp(c, -1, 1)) / L_DEG;
+}
+
+// ---- the simulation: one rocket flying in the plane of its orbit (planar polar coordinates) ----
+// cfg: vehicle, latDeg, betaInDeg (inertial azimuth), payloadKg, target {rpKm, raKm}, extraDv (m/s), dt, trace
+function simulateAscent(cfg) {
+  const veh = cfg.vehicle, g = Object.assign({}, veh.guide, cfg.guide || {});
+  const lat = cfg.latDeg * L_DEG, beta = cfg.betaInDeg * L_DEG;
+  const R0 = surfaceRadius(lat);
+  const rTarget = L_RE + cfg.target.rpKm * 1000;
+  const raTarget = L_RE + cfg.target.raKm * 1000;
+  const aTarget = (rTarget + raTarget) / 2;
+  const energyTarget = -L_MU / (2 * aTarget);
+  const vPerigeeTarget = Math.sqrt(2 * (energyTarget + L_MU / rTarget));
+
+  // stage runtime state
+  const st = veh.stages.map(s => {
+    const n = s.count || 1;
+    const mdot = (s.thrustVac ? s.thrustVac / (s.ispVac * L_G0) : s.prop / s.burnTime) * n;
+    return { id: s.id, n, dry: s.dry * n, prop: s.prop * n, mdot, ispVac: s.ispVac, ispSl: s.ispSl, start: s.start,
+             sepDelay: s.sepDelay || 0, gLimit: s.gLimit, started: false, burned: false, gone: false, tIgnite: null, tBurnout: null };
+  });
+  let fairing = veh.fairing.mass;
+  const payload = cfg.payloadKg;
+  const massNow = () => payload + fairing + st.reduce((m, s) => m + (s.gone ? 0 : s.dry + s.prop), 0);
+  const area = cfg.noDrag ? 0 : Math.PI * Math.pow(veh.diameter / 2, 2) * veh.areaFactor;
+
+  // state
+  let t = 0, r = R0, th = 0, vr = 0, vt = L_OMEGA * R0 * Math.cos(lat) * Math.sin(beta);
+  const v0 = vt;
+  let pitchHold = Math.PI / 2, kickStart = null, closedLatch = false;
+  const trace = [], events = [];
+  let dvEngine = 0, lossGravity = 0, lossDrag = 0, lossSteer = 0, maxQ = { q: 0, t: 0 }, maxG = 0;
+  const addEvent = (name) => events.push({ t, name, alt: (r - R0) / 1000, speed: Math.hypot(vr, vt) / 1000, mass: massNow() });
+  addEvent('Liftoff');
+
+  const active = () => st.filter(s => s.started && !s.burned);
+  const closedStage = st.find(s => s.id == g.closedFrom);
+
+  // time needed to gain dv with the stages that are left (rocket equation, stage by stage)
+  function timeForDv(dv) {
+    let m = massNow(), time = 0;
+    const left = st.filter(s => !s.burned && !s.gone && (s.started || true));
+    let cur = active().filter(s => s.id == closedStage.id || s.started);
+    const order = [];
+    for (const s of st) if (!s.burned && !s.gone && (s.started || s.id == closedStage.id || order.length)) order.push(s);
+    const seq = order.length ? order : left;
+    for (const s of seq) {
+      if (s.prop <= 0) continue;
+      const cap = s.ispVac * L_G0 * Math.log(m / (m - s.prop));
+      if (dv <= cap) { return time + (m / s.mdot) * (1 - Math.exp(-dv / (s.ispVac * L_G0))); }
+      time += s.prop / s.mdot + 3; dv -= cap; m -= s.prop + s.dry;
+    }
+    return time;
+  }
+
+  function derivs(x, mass, thrust, pitch) {
+    const [rr, , vrr, vtt] = x;
+    const h = rr - R0, atm = atmosphere(h);
+    const w = L_OMEGA * rr * Math.cos(lat) * Math.sin(beta);          // air speed (spins with Earth)
+    const rel = [vrr, vtt - w], vrel = Math.hypot(rel[0], rel[1]);
+    const cd = dragCoefficient(vrel / atm.a);
+    const dragAcc = vrel > 0 ? 0.5 * atm.rho * cd * area * vrel / mass : 0;     // times rel vector, opposite
+    return [vrr, vtt / rr,
+      vtt * vtt / rr - L_MU / (rr * rr) + thrust * Math.sin(pitch) / mass - dragAcc * rel[0],
+      -vrr * vtt / rr + thrust * Math.cos(pitch) / mass - dragAcc * rel[1]];
+  }
+
+  let result = null;
+  const dtMax = cfg.dt || 0.25;
+  for (let guard = 0; guard < 40000 && !result; guard++) {
+    // 1. stage events: ignitions, jettisons
+    for (const s of st) {
+      if (!s.started) {
+        let go = false;
+        if (s.start.ref == 'liftoff') go = t >= s.start.delay - 1e-9;
+        else { const ref = st.find(x => x.id == s.start.ref); go = ref.burned && t >= ref.tBurnout + s.start.delay - 1e-9; }
+        if (go) { s.started = true; s.tIgnite = t; addEvent(s.id.toUpperCase() + ' ignition'); }
+      }
+      if (s.burned && !s.gone && t >= s.tBurnout + s.sepDelay - 1e-9) { s.gone = true; addEvent(s.id.toUpperCase() + ' separation'); }
+    }
+    const h = r - R0;
+    if (fairing > 0 && h > veh.fairing.alt) { fairing = 0; addEvent('Fairing jettison'); }
+
+    const mass = massNow();
+    const atm = atmosphere(h);
+
+    // 2. thrust of everything that is burning (throttled by g-limit where the stage allows)
+    let thrust = 0, mdotTot = 0;
+    const act = active();
+    const gl = act.find(s => s.gLimit);
+    let thr = 1;
+    if (gl) {
+      let full = 0;
+      for (const s of act) full += s.mdot * L_G0 * (s.ispVac - (s.ispVac - s.ispSl) * clamp(atm.p / 101325, 0, 1));
+      if (full / mass > gl.gLimit * L_G0) thr = clamp(gl.gLimit * L_G0 * mass / full, 0.5, 1);
+    }
+    for (const s of act) {
+      const isp = s.ispVac - (s.ispVac - s.ispSl) * clamp(atm.p / 101325, 0, 1);
+      const th2 = s.gLimit ? thr : 1;
+      thrust += th2 * s.mdot * L_G0 * isp; mdotTot += th2 * s.mdot;
+    }
+
+    // 3. guidance: pitch of the thrust above the local horizontal
+    const w = L_OMEGA * r * Math.cos(lat) * Math.sin(beta);
+    if (!closedLatch && ((closedStage && closedStage.started) || (g.closedAlt && h >= g.closedAlt * 1000))) closedLatch = true;   // from here the computer steers
+    let pitch, closed = closedLatch && thrust > 0;
+    if (kickStart === null && t >= 2 && Math.hypot(vr, vt - w) >= (g.vKick || 40)) kickStart = t;   // start the pitch-over once the rocket is moving
+    if (kickStart === null) pitch = Math.PI / 2;
+    else if (t < kickStart + g.tKick) pitch = Math.PI / 2 - (g.kickDeg * L_DEG) * (t - kickStart) / g.tKick;
+    else if (!closed) { const vrel = Math.hypot(vr, vt - w); pitch = vrel > 30 ? Math.atan2(vr, vt - w) : pitchHold; }
+    if (closed) {
+      const dvReq = Math.hypot(vPerigeeTarget - vt, vr);
+      const remaining = Math.max(...act.map(s => s.prop / (s.mdot * (s.gLimit ? thr : 1))));   // when the last burning stage runs dry
+      const tgo = clamp(Math.min(timeForDv(dvReq), remaining), 8, 900);
+      const aCmd = -6 * (r - rTarget) / (tgo * tgo) - 4 * vr / tgo;                   // arrive at the target height with zero climb rate
+      const sinP = mass * (aCmd + L_MU / (r * r) - vt * vt / r) / thrust;
+      pitch = Math.asin(clamp(sinP, -0.97, 0.97));
+    }
+    if (pitch !== undefined) pitchHold = pitch; else pitch = pitchHold;
+
+    // 4. step size: nominal, but land exactly on the next event
+    let dt = dtMax;
+    for (const s of act) { const m1 = s.mdot * (s.gLimit ? thr : 1); if (m1 > 0) dt = Math.min(dt, s.prop / m1 + 1e-9); }
+    for (const s of st) {
+      if (!s.started) { if (s.start.ref == 'liftoff') dt = Math.min(dt, Math.max(s.start.delay - t, 1e-6)); else { const ref = st.find(x => x.id == s.start.ref); if (ref.burned) dt = Math.min(dt, Math.max(ref.tBurnout + s.start.delay - t, 1e-6)); } }
+      if (s.burned && !s.gone) dt = Math.min(dt, Math.max(s.tBurnout + s.sepDelay - t, 1e-6));
+    }
+    if (kickStart !== null && t < kickStart + g.tKick) dt = Math.min(dt, kickStart + g.tKick - t + 1e-6);
+    dt = Math.max(dt, 1e-4);
+
+    // 5. integrate one step (Runge-Kutta 4; mass falls linearly during the step)
+    const x0 = [r, th, vr, vt];
+    const f = (x, tau) => derivs(x, mass - mdotTot * tau, thrust, pitch);
+    const k1 = f(x0, 0);
+    const k2 = f(x0.map((v, i) => v + k1[i] * dt / 2), dt / 2);
+    const k3 = f(x0.map((v, i) => v + k2[i] * dt / 2), dt / 2);
+    const k4 = f(x0.map((v, i) => v + k3[i] * dt), dt);
+    const x1 = x0.map((v, i) => v + dt * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) / 6);
+
+    // 6. loss bookkeeping (start-of-step values) and propellant use
+    const speed = Math.hypot(vr, vt), aT = thrust / mass;
+    if (speed > 1) {
+      dvEngine += aT * dt;
+      lossGravity += (L_MU / (r * r)) * (vr / speed) * dt;
+      const cosA = (Math.cos(pitch) * vt + Math.sin(pitch) * vr) / speed;
+      lossSteer += aT * (1 - clamp(cosA, -1, 1)) * dt;
+      const vrel = Math.hypot(vr, vt - w), cd = dragCoefficient(vrel / atm.a);
+      const dragForce = 0.5 * atm.rho * cd * area * vrel * vrel;
+      lossDrag += (dragForce / mass) * ((vr * vr + vt * (vt - w)) / (speed * Math.max(vrel, 1))) * dt;
+      const q = 0.5 * atm.rho * vrel * vrel;
+      if (q > maxQ.q) maxQ = { q, t };
+    } else dvEngine += aT * dt;
+    maxG = Math.max(maxG, aT / L_G0);
+    for (const s of act) {
+      const m1 = s.mdot * (s.gLimit ? thr : 1) * dt;
+      s.prop = Math.max(0, s.prop - m1);
+      if (s.prop <= 1e-6 * s.mdot) { s.prop = 0; s.burned = true; s.tBurnout = t + dt; }
+    }
+    if (x1[0] < R0) { x1[0] = R0; if (x1[2] < 0) x1[2] = 0; }                // the launch pad holds the rocket up
+    t += dt; r = x1[0]; th = x1[1]; vr = x1[2]; vt = x1[3];
+    for (const s of act) if (s.burned) { addEvent(s.id.toUpperCase() + ' burnout'); }
+
+    if (cfg.trace && (trace.length == 0 || t - trace[trace.length - 1].t >= 1)) {
+      const a2 = atmosphere(r - R0), vrel2 = Math.hypot(vr, vt - w);
+      trace.push({ t, alt: (r - R0) / 1000, range: th * R0 / 1000, vInertial: Math.hypot(vr, vt), vRel: vrel2, vr, vt, mass: mass, thrust, accel: aT / L_G0,
+                   q: 0.5 * a2.rho * vrel2 * vrel2, mach: vrel2 / a2.a, pitch: pitch / L_DEG, theta: th, stage: act.map(s => s.id).join('+') });
+    }
+
+    // 7. end conditions
+    const energy = (vr * vr + vt * vt) / 2 - L_MU / r;
+    const closedNow = closedLatch;
+    if (closedNow && energy >= energyTarget && r > L_RE + 60000) { result = 'cutoff'; }
+    else if (r < R0 - 1000 && t > 20) result = 'crash';
+    else if (t > 2500) result = 'timeout';
+    else if (st.every(s => s.burned) ) result = 'burnedout';
+  }
+  addEvent(result == 'cutoff' ? 'Engine cutoff (target energy reached)' : 'End of burn: ' + result);
+
+  const orb = orbitFromState(r, vr, vt);
+  const last = st.filter(s => s.started).pop();
+  const upper = st.filter(s => !s.gone && !s.burned || (s.started && s.prop > 0)).find(s => s.prop > 0) || last;
+  const mCut = massNow();
+  const propLeft = upper ? upper.prop : 0;
+  const dvLeft = upper && propLeft > 0 && veh.restart !== undefined ? upper.ispVac * L_G0 * Math.log(mCut / (mCut - propLeft)) : 0;
+  const rpErr = (orb.rp - rTarget) / 1000;
+  const reached = result == 'cutoff' && rpErr > -25;       // perigee within 25 km of the target
+  return {
+    ok: reached, result, t, finalMass: mCut, propLeft, dvLeft, restartable: !!veh.restart,
+    orbit: { rpKm: (orb.rp - L_RE) / 1000, raKm: (orb.ra - L_RE) / 1000, e: orb.e, aKm: orb.a / 1000, energy: orb.energy },
+    state: { r, vr, vt, theta: th, alt: (r - R0) / 1000 },
+    budget: { rotation: v0, orbitalGain: Math.hypot(vr, vt) - v0, gravity: lossGravity, drag: lossDrag, steering: lossSteer, engines: dvEngine, finalSpeed: Math.hypot(vr, vt) },
+    maxQ, maxG, events, trace, lastStageId: upper ? upper.id : null
+  };
+}
+
+// ============================================================
+// launch engine - part 3: one whole mission, payload capacity, azimuth geometry
+// ============================================================
+// Δv the stages could still give (rocket equation, stage after stage), m/s
+function remainingDv(sim) { return sim.dvLeft; }
+
+// Flies one mission. Tall circular orbits (>320 km) use two burns when the upper stage can restart:
+// burn 1 puts the stage on an ellipse with a low perigee, it coasts to the top, burn 2 makes the orbit round.
+function flyMission(cfg) {
+  const t = cfg.target;
+  const circular = Math.abs(t.raKm - t.rpKm) < 60;
+  const twoBurn = circular && t.rpKm > 320 && cfg.vehicle.restart && !cfg.direct;
+  const burn1 = twoBurn ? { rpKm: 190, raKm: t.raKm } : t;
+  const sim = simulateAscent(Object.assign({}, cfg, { target: burn1 }));
+  let need = cfg.extraDv || 0, circDv = 0;
+  if (twoBurn && sim.result == 'cutoff') {
+    const ra = (sim.orbit.raKm * 1000 + L_RE), a = sim.orbit.aKm * 1000;
+    const va = Math.sqrt(L_MU * (2 / ra - 1 / a)), vc = Math.sqrt(L_MU / ra);
+    circDv = (vc - va) * 1.02;                                   // 2% for the finite length of the burn
+    need += circDv;
+  }
+  sim.twoBurn = twoBurn; sim.circDv = circDv; sim.dvNeeded = need; sim.dvReserve = sim.dvLeft - need;
+  if (sim.result != 'cutoff') sim.ok = false;
+  else if (sim.dvReserve < 0) { sim.ok = false; sim.result = 'out of propellant for the final burn'; }
+  return sim;
+}
+
+// biggest payload (kg) the vehicle can put on the target: find any payload that works, double it, then bisect
+function maxPayload(cfg) {
+  const ok = kg => flyMission(Object.assign({}, cfg, { payloadKg: kg, trace: false, dt: cfg.dt || 0.25 })).ok;
+  let lo = 0;
+  for (const seed of [100, 400, 1500, 5000, 15000]) if (ok(seed)) { lo = seed; break; }
+  if (!lo) return 0;
+  let hi = lo * 2;
+  while (ok(hi) && hi < 90000) { lo = hi; hi *= 2; }
+  for (let i = 0; i < 10; i++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
+  return lo;
+}
+
+// ---- azimuth geometry ----
+// inertial azimuth (deg from north) that gives inclination i from latitude phi. pass = 'asc' (moving north) or 'desc'
+function inertialAzimuth(incDeg, latDeg, pass) {
+  const c = Math.cos(incDeg * L_DEG) / Math.cos(latDeg * L_DEG);
+  if (Math.abs(c) > 1) return null;                          // this inclination is below the latitude: not reachable directly
+  const b = Math.asin(c) / L_DEG;                            // -90..90
+  return pass == 'asc' ? (b + 360) % 360 : (180 - b + 360) % 360;
+}
+// azimuth the rocket actually flies over the ground (the rotating Earth takes some speed away from the east part)
+function relativeAzimuth(betaInDeg, vOrb, latDeg) {
+  const vRot = 465.1 * Math.cos(latDeg * L_DEG);             // m/s
+  const b = betaInDeg * L_DEG;
+  return (Math.atan2(vOrb * Math.sin(b) - vRot, vOrb * Math.cos(b)) / L_DEG + 360) % 360;
+}
+function inertialFromRelative(betaRelDeg, vRel, latDeg) {
+  const vRot = 465.1 * Math.cos(latDeg * L_DEG), b = betaRelDeg * L_DEG;
+  return (Math.atan2(vRel * Math.sin(b) + vRot, vRel * Math.cos(b)) / L_DEG + 360) % 360;
+}
+function azimuthAllowed(az, ranges) { return ranges.some(([lo, hi]) => az >= lo && az <= hi); }
+function angleDiff(a, b) { return Math.abs(((a - b + 540) % 360) - 180); }
+// nearest allowed azimuth to az and how far it is (deg)
+function nearestAllowed(az, ranges) {
+  let best = { az: ranges[0][0], d: 999 };
+  for (const [lo, hi] of ranges) {
+    if (az >= lo && az <= hi) return { az, d: 0 };
+    for (const edge of [lo, hi]) { const d = angleDiff(az, edge); if (d < best.d) best = { az: edge, d }; }
+  }
+  return best;
+}
+
+// ============================================================
+// launch engine - part 4: sun, windows, satellite types, scoring
+// ============================================================
+const sunPosition = (timeMs) => {              // right ascension and declination of the sun (radians)
+  const n = timeMs / 86400000 + 2440587.5 - 2451545;
+  const g = (357.529 + 0.98560028 * n) * L_DEG;
+  const lon = (280.459 + 0.98564736 * n + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * L_DEG;
+  const tilt = (23.439 - 4e-7 * n) * L_DEG;
+  return { ra: Math.atan2(Math.cos(tilt) * Math.sin(lon), Math.cos(lon)), dec: Math.asin(Math.sin(tilt) * Math.sin(lon)) };
+};
+const gmstDeg = (timeMs) => ((280.46061837 + 360.98564736629 * (timeMs / 86400000 + 2440587.5 - 2451545)) % 360 + 360) % 360;
+const mod360 = (x) => ((x % 360) + 360) % 360;
+
+// angle of the sun above the orbit plane (beta) and the longest time in shadow per orbit (circular orbit, minutes)
+function betaAngle(raanDeg, incDeg, timeMs) {
+  const s = sunPosition(timeMs), O = raanDeg * L_DEG, i = incDeg * L_DEG;
+  return Math.asin(clamp(Math.cos(s.dec) * Math.sin(i) * Math.sin(O - s.ra) + Math.sin(s.dec) * Math.cos(i), -1, 1)) / L_DEG;
+}
+function eclipseMinutes(altKm, betaDeg) {
+  const R = 6378.137, a = R + altKm, period = 2 * Math.PI * Math.sqrt(a * a * a / 398600.4418) / 60;
+  const betaLimit = Math.asin(R / a) / L_DEG;
+  if (Math.abs(betaDeg) >= betaLimit) return 0;
+  const x = Math.sqrt(altKm * altKm + 2 * R * altKm) / (a * Math.cos(betaDeg * L_DEG));
+  return period / Math.PI * Math.acos(clamp(x, -1, 1));
+}
+const localSolarHour = (timeMs, lonDeg) => (((timeMs / 3600000) + lonDeg / 15) % 24 + 24) % 24;
+
+// the time (ms) after afterMs when a launch site is inside the orbit plane (node raan, inclination inc)
+function launchTimeForNode(raanDeg, incDeg, latDeg, lonDeg, pass, afterMs) {
+  const sinU = Math.sin(latDeg * L_DEG) / Math.sin(incDeg * L_DEG);
+  if (Math.abs(sinU) > 1) return null;
+  let u = Math.asin(sinU);
+  if (pass == 'desc') u = Math.PI - u;
+  const i = incDeg * L_DEG;
+  const alpha = raanDeg + Math.atan2(Math.cos(i) * Math.sin(u), Math.cos(u)) / L_DEG;   // right ascension of the launch point
+  const wait = mod360(alpha - lonDeg - gmstDeg(afterMs));
+  return afterMs + wait / 360.98564736629 * 86400000;
+}
+// orbit-plane node and argument of latitude of the launch point for a launch at timeMs
+function nodeAtLaunch(incDeg, latDeg, lonDeg, pass, timeMs) {
+  const i = incDeg * L_DEG;
+  let u = Math.asin(clamp(Math.sin(latDeg * L_DEG) / Math.sin(i), -1, 1));
+  if (pass == 'desc') u = Math.PI - u;
+  const alpha = gmstDeg(timeMs) + lonDeg;
+  return { raan: mod360(alpha - Math.atan2(Math.cos(i) * Math.sin(u), Math.cos(u)) / L_DEG), uDeg: u / L_DEG };
+}
+
+// ---- types of satellite (general mode presets) ----
+const SAT_TYPES = {
+  eo:      { label: 'Earth observation', sub: 'sun-synchronous, 700 km', rpKm: 700, raKm: 700, inc: 'sso', ltan: 22.5, massKg: 1000, ecl: 25,
+             about: 'Sun-synchronous orbit, same local time on every pass (10:30 descending)' },
+  geo:     { label: 'Communication', sub: 'geostationary via GTO', rpKm: 250, raKm: 35786, inc: 'free', massKg: 3500, geo: true,
+             about: 'Rocket leaves the satellite in a transfer orbit; the satellite finishes the climb to 35,786 km' },
+  nav:     { label: 'Navigation', sub: 'GPS-like, 20,200 km', rpKm: 20200, raKm: 20200, inc: 55, massKg: 1500,
+             about: 'Medium Earth orbit, 12 hour period, 55° tilt' },
+  molniya: { label: 'High latitude', sub: 'Molniya, 12 hour oval', rpKm: 600, raKm: 39750, inc: 63.4, massKg: 1800, argp: 270,
+             about: 'Very oval orbit, long hover over high northern latitudes' },
+  cubesat: { label: 'CubeSat', sub: 'low orbit, 500 km', rpKm: 500, raKm: 500, inc: 'sso', ltan: 22.5, massKg: 10, ecl: 40,
+             about: 'Small satellite in a sun-synchronous 500 km orbit' }
+};
+
+// ---- orbit helpers for the plan ----
+function orbitPeriodMin(rpKm, raKm) { const a = 6378.137 + (rpKm + raKm) / 2; return 2 * Math.PI * Math.sqrt(a * a * a / 398600.4418) / 60; }
+// satellite-side burn from a GTO to geostationary: apogee burn that also removes the inclination, m/s
+function apogeeKickDv(rpKm, raKm, incDeg) {
+  const rp = 6378.137 + rpKm, ra = 6378.137 + raKm, a = (rp + ra) / 2, mu = 398600.4418;
+  const va = Math.sqrt(mu * (2 / ra - 1 / a)), vg = Math.sqrt(mu / ra), di = incDeg * L_DEG;
+  return 1000 * Math.sqrt(va * va + vg * vg - 2 * va * vg * Math.cos(di));
+}
+const propellantForDv = (massKg, dvMs, isp) => massKg * (1 - Math.exp(-dvMs / (isp * L_G0)));
+
+// ---- one candidate (launch site + vehicle) for a request ----
+// req: type/target {rpKm, raKm, inc | 'sso' | 'free', ltan | raan, argp}, massKg, startMs, days, constraints, dogLegSpeed
+function evaluateCandidate(req, siteKey, vehKey) {
+  const site = SITES[siteKey], veh = VEHICLES[vehKey], tg = req.target;
+  const notes = [];
+  const lat = site.lat;
+  const aMeters = L_RE + (tg.rpKm + tg.raKm) / 2 * 1000;
+  const rpMeters = L_RE + tg.rpKm * 1000;
+  const vInj = Math.sqrt(L_MU * (2 / rpMeters - 1 / aMeters));              // speed at the injection point (perigee)
+  const incTarget = tg.inc == 'sso' ? ssoInclination((tg.rpKm + tg.raKm) / 2) : (tg.inc == 'free' ? null : tg.inc);
+
+  // 1. which way to fly: pick ascending or descending pass with the smallest dog-leg
+  let best = null;
+  for (const pass of ['asc', 'desc']) {
+    let incGoal = incTarget, planeChangeDeg = 0, beta;
+    if (incGoal === null) { incGoal = Math.abs(lat); beta = pass == 'asc' ? 90 : 90; }          // free inclination: due east, lowest tilt
+    else {
+      beta = inertialAzimuth(incGoal, lat, pass);
+      if (beta === null) { planeChangeDeg = Math.abs(lat) - incGoal; incGoal = Math.abs(lat); beta = 90; }
+    }
+    if (incTarget === null && pass == 'desc') continue;
+    const rel = relativeAzimuth(beta, vInj, lat);
+    const near = nearestAllowed(rel, req.azOverride || site.az);
+    let dogDeg = near.d, betaFly = beta;
+    if (dogDeg > 0) betaFly = inertialFromRelative(near.az, vInj * 0.95, lat);
+    const dogDv = dogDeg > 0 ? 2 * (req.dogLegSpeed || 1000) * Math.sin(dogDeg * L_DEG / 2) : 0;
+    const pcDv = planeChangeDeg > 0 ? 2 * vInj * Math.sin(planeChangeDeg * L_DEG / 2) : 0;
+    const cand = { pass, incGoal, beta, rel, betaFly, dogDeg, dogDv, planeChangeDeg, pcDv, allowed: dogDeg == 0 };
+    if (!best || (dogDv + pcDv) < (best.dogDv + best.pcDv) - 1) best = cand;
+  }
+  const feasibleRange = best.dogDeg <= (req.maxDogleg != null ? req.maxDogleg : site.maxDogleg);
+  if (!feasibleRange) notes.push('Range safety does not allow this inclination from here (needs a ' + best.dogDeg.toFixed(0) + '° turn after liftoff).');
+  if (best.dogDeg > 0 && feasibleRange) notes.push('Needs a ' + best.dogDeg.toFixed(0) + '° dog-leg turn (' + best.dogDv.toFixed(0) + ' m/s).');
+  if (best.planeChangeDeg > 0) notes.push('Target tilt is below the latitude: ' + best.planeChangeDeg.toFixed(1) + '° plane change costs ' + best.pcDv.toFixed(0) + ' m/s.');
+
+  // 2. performance: biggest payload from the simulation, and the flight at the requested mass
+  const extraDv = best.dogDv + best.pcDv;
+  const flightCfg = { vehicle: veh, latDeg: lat, betaInDeg: best.betaFly, target: { rpKm: tg.rpKm, raKm: tg.raKm }, extraDv, direct: req.direct, noDrag: req.noDrag };
+  let capacity = feasibleRange ? maxPayload(flightCfg) : 0;
+  const rocketCanDoIt = capacity > 0;
+  let flight = null;
+  const flyKg = Math.max(1, Math.min(req.massKg, capacity || req.massKg));
+  if (rocketCanDoIt) flight = flyMission(Object.assign({}, flightCfg, { payloadKg: flyKg, trace: true }));
+  const canLift = rocketCanDoIt && capacity >= req.massKg * 1.05;
+
+  // 3. satellite side manoeuvre (geostationary: apogee burn with plane change)
+  let sat = null;
+  if (req.type && SAT_TYPES[req.type] && SAT_TYPES[req.type].geo) {
+    const dv = apogeeKickDv(tg.rpKm, tg.raKm, best.incGoal);
+    sat = { dv, propellantKg: propellantForDv(req.massKg, dv, 320) };
+  }
+
+  // 4. launch windows
+  const incPlane = incTarget === null ? best.incGoal : incTarget;
+  const windows = launchWindows(req, site, best, incPlane);
+
+  const dvBurden = (flight ? flight.budget.engines : 9500) + extraDv + (sat ? sat.dv : 0);
+  const spinGain = 465.1 * Math.cos(lat * L_DEG) * Math.sin(best.betaFly * L_DEG);       // m/s of free speed from Earth's spin
+  return { siteKey, vehKey, site, veh, pass: best, capacity, canLift, rocketCanDoIt, feasibleRange, flight, sat, windows, dvBurden, spinGain,
+           utilization: capacity > 0 ? req.massKg / capacity : null, notes, incPlane, extraDv, target: tg };
+}
+
+// ---- launch windows for one candidate ----
+function launchWindows(req, site, pass, incPlane) {
+  const tg = req.target, out = [], cons = req.constraints || {};
+  const alt = (tg.rpKm + tg.raKm) / 2;
+  const mode = tg.ltan != null ? 'ltan' : (tg.raan != null ? 'raan' : 'free');
+  const startMs = req.startMs, days = req.days || 14;
+  const passes = incPlane == null ? ['asc'] : [pass.pass];
+  for (let d = 0; d < days; d++) {
+    const dayStart = startMs + d * 86400000;
+    for (const p of passes) {
+      let candidates = [];
+      if (mode == 'ltan' || mode == 'raan') {
+        let t = dayStart;
+        for (let k = 0; k < 3; k++) {                                       // node depends on the time, so repeat a few times
+          const raan = mode == 'ltan' ? mod360((sunPosition(t).ra / L_DEG) + (tg.ltan - 12) * 15) : tg.raan;
+          const tt = launchTimeForNode(raan, incPlane, site.lat, site.lon, p, dayStart);
+          if (tt === null) break; t = tt;
+          candidates = [{ t, raan }];
+        }
+      } else {
+        for (let m = 0; m < 24 * 3; m++) {                                 // free node: look every 20 minutes
+          const t = dayStart + m * 20 * 60000;
+          const nd = nodeAtLaunch(incPlane, site.lat, site.lon, p, t);
+          candidates.push({ t, raan: nd.raan });
+        }
+      }
+      for (const c of candidates) {
+        const beta = betaAngle(c.raan, incPlane, c.t);
+        const ecl = eclipseMinutes(alt, beta);
+        const hour = localSolarHour(c.t, site.lon);
+        let ok = true;
+        if (cons.maxEclipseMin != null && ecl > cons.maxEclipseMin) ok = false;
+        if (cons.hourFrom != null && cons.hourTo != null) {
+          const a = cons.hourFrom, b = cons.hourTo;
+          ok = ok && (a <= b ? (hour >= a && hour <= b) : (hour >= a || hour <= b));
+        }
+        if (tg.maxBeta != null && Math.abs(beta) > tg.maxBeta) ok = false;
+        out.push({ t: c.t, day: d, pass: p, raan: c.raan, beta, eclipseMin: ecl, hour, ok,
+                   ltan: mod360(c.raan - sunPosition(c.t).ra / L_DEG) / 15 + 12 });
+      }
+    }
+  }
+  // for free-node searches keep the best step per day
+  if (mode == 'free') {
+    const byDay = {};
+    for (const w of out) if (w.ok && (!byDay[w.day] || w.eclipseMin < byDay[w.day].eclipseMin)) byDay[w.day] = w;
+    return { mode, list: Object.values(byDay), all: out.length, okCount: Object.keys(byDay).length };
+  }
+  return { mode, list: out.filter(w => w.ok), all: out.length, okCount: out.filter(w => w.ok).length };
+}
+
+// ---- ranking ----
+function scoreCandidates(req, cands) {
+  const dvMin = Math.min(...cands.filter(c => c.canLift).map(c => c.dvBurden), Infinity);
+  for (const c of cands) {
+    const u = c.utilization;
+    c.scores = { dv: 0, load: 0, window: 0 };
+    if (c.canLift) {
+      c.scores.dv = clamp(100 - (c.dvBurden - dvMin) * 0.05, 0, 100);
+      c.scores.load = u <= 0.3 ? 100 * u / 0.3 : (u <= 0.85 ? 100 : clamp(100 * (1 - (u - 0.85) / 0.15), 0, 100));
+      const best = c.windows.list.slice().sort((a, b) => a.eclipseMin - b.eclipseMin)[0];
+      c.bestWindow = c.windows.list[0] || null;
+      c.scores.window = c.windows.okCount == 0 ? 0 : clamp(60 + 40 * (1 - Math.min(1, (best ? best.eclipseMin : 0) / ((req.eclRef || 35)))), 0, 100) * Math.min(1, 0.4 + c.windows.okCount / (req.days || 14));
+      c.total = 0.4 * c.scores.dv + 0.3 * c.scores.load + 0.3 * c.scores.window;
+    } else c.total = 0;
+    c.reason = explain(req, c);
+  }
+  return cands.slice().sort((a, b) => b.total - a.total);
+}
+function explain(req, c) {
+  const s = c.site.short, v = c.veh.short, parts = [];
+  if (!c.feasibleRange) return s + ': ' + c.notes[0];
+  if (!c.rocketCanDoIt) return v + ' cannot reach this orbit from ' + s + (c.veh.restart ? '' : ' (no engine restart for the final burn)') + '.';
+  if (!c.canLift) return v + ' lifts at most ' + Math.round(c.capacity) + ' kg here, less than the ' + req.massKg + ' kg asked.';
+  parts.push('Earth\'s spin gives ' + (c.spinGain >= 0 ? '+' : '') + c.spinGain.toFixed(0) + ' m/s at ' + Math.abs(c.site.lat).toFixed(1) + '° latitude');
+  if (c.extraDv > 0) parts.push(c.notes[0].replace(/\.$/, ''));
+  if (c.sat) parts.push('the satellite needs ' + c.sat.dv.toFixed(0) + ' m/s (about ' + Math.round(c.sat.propellantKg) + ' kg of propellant) to reach geostationary');
+  parts.push(Math.round(c.utilization * 100) + '% of the ' + Math.round(c.capacity) + ' kg this rocket can lift');
+  return parts.join('; ') + '.';
+}
+
+async function planLaunches(req, progress) {
+  const cands = [];
+  const pairs = [];
+  for (const vk of Object.keys(VEHICLES)) for (const sk of VEHICLES[vk].sites) {
+    if (req.siteKeys && !req.siteKeys.includes(sk)) continue;
+    if (req.vehicleKeys && !req.vehicleKeys.includes(vk)) continue;
+    pairs.push([sk, vk]);
+  }
+  for (let i = 0; i < pairs.length; i++) {
+    if (progress) { progress(i, pairs.length, pairs[i]); await new Promise(r => setTimeout(r, 0)); }
+    cands.push(evaluateCandidate(req, pairs[i][0], pairs[i][1]));
+  }
+  return scoreCandidates(req, cands);
+}
+
+</script>
+<script>
+// ============================================================
+// shared helpers for the new tabs: tabs, charts, small formatters
+// ============================================================
+function showTab(name) {
+  currentTab = name;
+  for (const view of ["tracker", "launch", "sim", "compare"]) getEl("view-" + view).hidden = view != name;
+  for (const button of document.querySelectorAll(".tab")) button.classList.toggle("on", button.dataset.tab == name);
+  for (const part of document.querySelectorAll(".tracker-only")) part.hidden = name != "tracker";
+  needsRedraw = true;
+  window.scrollTo(0, 0);
+  if (name == "sim") simShow();
+  if (name == "launch") launchShow();
+}
+for (const button of document.querySelectorAll(".tab")) button.onclick = () => showTab(button.dataset.tab);
+
+const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmtUtc = ms => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+const fmtHour = h => { const hh = Math.floor(h), mm = Math.floor((h - hh) * 60); return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0"); };
+const fmtNum = (x, d = 0) => Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const esc = text => String(text).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// builds a table from rows (arrays of cell html). head = array of header texts
+function makeTable(head, rows, classNames) {
+  return "<thead><tr>" + head.map(h => "<th>" + h + "</th>").join("") + "</tr></thead><tbody>" +
+    rows.map((row, i) => "<tr" + (classNames && classNames[i] ? ' class="' + classNames[i] + '"' : "") + ' data-row="' + i + '">' +
+      row.map(cell => "<td>" + cell + "</td>").join("") + "</tr>").join("") + "</tbody>";
+}
+
+// a simple line chart. opts: {series:[{label,color,x:[],y:[]}], xLabel, yLabel, markers:[{x,label}], cursor, yMin}
+function drawLineChart(canvas, opts) {
+  const dpr = resizeCanvas(canvas), ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+  const ink = cssVar("--ink"), dim = cssVar("--dim"), line = cssVar("--line");
+  const left = 52 * dpr, right = 12 * dpr, top = 14 * dpr, bottom = 30 * dpr;
+  ctx.clearRect(0, 0, w, h);
+  let xMax = 0, yMin = Infinity, yMax = -Infinity;
+  for (const s of opts.series) for (let i = 0; i < s.x.length; i++) { xMax = Math.max(xMax, s.x[i]); yMin = Math.min(yMin, s.y[i]); yMax = Math.max(yMax, s.y[i]); }
+  if (opts.yMin !== undefined) yMin = opts.yMin;
+  if (!(yMax > yMin)) yMax = yMin + 1;
+  const niceStep = (range, count) => { const raw = range / count, mag = Math.pow(10, Math.floor(Math.log10(raw))); const f = raw / mag; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag; };
+  const yStep = niceStep(yMax - yMin, 4), yTop = Math.ceil(yMax / yStep) * yStep, yBot = opts.yMin !== undefined ? yMin : Math.floor(yMin / yStep) * yStep;
+  const xStep = niceStep(xMax, 6);
+  const X = x => left + x / xMax * (w - left - right), Y = y => top + (1 - (y - yBot) / (yTop - yBot)) * (h - top - bottom);
+  ctx.font = 11 * dpr + "px system-ui, sans-serif"; ctx.lineWidth = dpr;
+  ctx.strokeStyle = line; ctx.fillStyle = dim; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let y = yBot; y <= yTop + 1e-9; y += yStep) { ctx.beginPath(); ctx.moveTo(left, Y(y)); ctx.lineTo(w - right, Y(y)); ctx.stroke(); ctx.fillText(fmtNum(y, yStep < 1 ? 1 : 0), left - 5 * dpr, Y(y)); }
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let x = 0; x <= xMax + 1e-9; x += xStep) { ctx.beginPath(); ctx.moveTo(X(x), top); ctx.lineTo(X(x), h - bottom); ctx.stroke(); ctx.fillText(fmtNum(x), X(x), h - bottom + 4 * dpr); }
+  ctx.fillText(opts.xLabel || "", (left + w - right) / 2, h - 13 * dpr);
+  ctx.save(); ctx.translate(11 * dpr, (top + h - bottom) / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = "middle"; ctx.fillText(opts.yLabel || "", 0, 0); ctx.restore();
+  for (const m of opts.markers || []) {                                     // vertical lines for events
+    ctx.strokeStyle = "rgba(255,255,255,0.28)"; ctx.setLineDash([3 * dpr, 3 * dpr]);
+    ctx.beginPath(); ctx.moveTo(X(m.x), top); ctx.lineTo(X(m.x), h - bottom); ctx.stroke(); ctx.setLineDash([]);
+  }
+  for (const s of opts.series) {
+    ctx.strokeStyle = s.color; ctx.lineWidth = 2 * dpr; ctx.beginPath();
+    s.x.forEach((x, i) => (i ? ctx.lineTo(X(x), Y(s.y[i])) : ctx.moveTo(X(x), Y(s.y[i])))); ctx.stroke();
+  }
+  if (opts.series.length > 1 || opts.legend) {
+    ctx.textAlign = "left"; ctx.textBaseline = "middle"; let lx = left + 8 * dpr;
+    for (const s of opts.series) { ctx.fillStyle = s.color; ctx.fillRect(lx, top + 6 * dpr, 14 * dpr, 3 * dpr); ctx.fillStyle = ink; ctx.fillText(s.label, lx + 18 * dpr, top + 8 * dpr); lx += ctx.measureText(s.label).width + 34 * dpr; }
+  }
+  if (opts.cursor !== undefined) {
+    ctx.strokeStyle = ink; ctx.lineWidth = dpr; ctx.beginPath(); ctx.moveTo(X(opts.cursor), top); ctx.lineTo(X(opts.cursor), h - bottom); ctx.stroke();
+  }
+  return { X, Y };
+}
+
+// the daylight Earth as a picture (made from the pixels of the main map), used by the small maps
+let dayPicture = null;
+function getDayPicture() {
+  if (dayPicture || !dayPixels) return dayPicture;
+  dayPicture = document.createElement("canvas"); dayPicture.width = TEX_W; dayPicture.height = TEX_H;
+  const ctx = dayPicture.getContext("2d"), image = ctx.createImageData(TEX_W, TEX_H);
+  image.data.set(dayPixels); ctx.putImageData(image, 0, 0);
+  return dayPicture;
+}
+// draws a world map with polylines. lines: [{points:[{lat,lon,sunlit?}], color, width, alpha}], dots: [{lat,lon,label,color}]
+function drawSmallMap(canvas, lines, dots) {
+  const dpr = resizeCanvas(canvas), ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+  const X = lon => (lon + 180) / 360 * w, Y = lat => (90 - lat) / 180 * h;
+  const picture = getDayPicture();
+  ctx.fillStyle = "#0a1428"; ctx.fillRect(0, 0, w, h);
+  if (picture) { ctx.globalAlpha = 0.55; ctx.drawImage(picture, 0, 0, w, h); ctx.globalAlpha = 1; }
+  ctx.strokeStyle = "rgba(255,255,255,0.15)"; ctx.lineWidth = dpr; ctx.beginPath();
+  for (let lon = -150; lon < 180; lon += 30) { ctx.moveTo(X(lon), 0); ctx.lineTo(X(lon), h); }
+  for (let lat = -60; lat <= 60; lat += 30) { ctx.moveTo(0, Y(lat)); ctx.lineTo(w, Y(lat)); }
+  ctx.stroke();
+  for (const l of lines) {
+    ctx.strokeStyle = l.color; ctx.lineWidth = (l.width || 2) * dpr; ctx.globalAlpha = l.alpha || 1;
+    for (let i = 1; i < l.points.length; i++) {
+      const a = l.points[i - 1], b = l.points[i];
+      if (Math.abs(a.lon - b.lon) > 180) continue;
+      ctx.strokeStyle = l.byShadow ? (b.sunlit ? cssVar("--sun") : cssVar("--ecl")) : l.color;
+      ctx.beginPath(); ctx.moveTo(X(a.lon), Y(a.lat)); ctx.lineTo(X(b.lon), Y(b.lat)); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.font = 11 * dpr + "px system-ui, sans-serif";
+  for (const d of dots) {
+    ctx.fillStyle = d.color || "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2 * dpr;
+    ctx.beginPath(); ctx.arc(X(d.lon), Y(d.lat), 5 * dpr, 0, 7); ctx.fill(); ctx.stroke();
+    if (d.label) { ctx.strokeText(d.label, X(d.lon) + 8 * dpr, Y(d.lat) - 6 * dpr); ctx.fillStyle = "#fff"; ctx.fillText(d.label, X(d.lon) + 8 * dpr, Y(d.lat) - 6 * dpr); }
+  }
+}
+
+// ============================================================
+// launch planner tab: general mode, advanced mode, results
+// ============================================================
+const lp = { mode: "general", type: "eo", results: null, req: null, sel: 0, started: false, busy: false };
+
+// builds a satellite object from orbit numbers (through a made-up TLE) so the tracker and the small maps can use it
+function makeSatelliteFromElements(name, number, epochMs, inc, raan, ecc, argp, ma, revs) {
+  const year = new Date(epochMs).getUTCFullYear(), day = (epochMs - Date.UTC(year, 0, 1)) / 86400000 + 1;
+  const pad = (n, w, d) => n.toFixed(d).padStart(w);
+  const line1 = `1 ${number}U 00000A   ${String(year % 100).padStart(2, "0")}${pad(day, 12, 8).replace(/ /g, "0")}  .00000000  00000-0  00000-0 0  999`;
+  const line2 = `2 ${number} ${pad(inc, 8, 4)} ${pad(mod360(raan), 8, 4)} ${String(Math.max(1, Math.round(ecc * 1e7))).padStart(7, "0")} ${pad(mod360(argp), 8, 4)} ${pad(mod360(ma), 8, 4)} ${pad(revs, 11, 8)}00001`;
+  return makeSatellite(name, line1 + checksum(line1), line2 + checksum(line2));
+}
+
+// the orbit the rocket leaves the payload in, as a satellite
+function plannedSatelliteFor(cand, flight, win) {
+  if (!win || !flight || !flight.ok) return null;
+  const tg = cand.target;
+  const rp = flight.twoBurn ? tg.raKm : tg.rpKm, ra = tg.raKm;
+  const a = 6378.137 + (flight.twoBurn ? ra : (rp + ra) / 2);
+  const ecc = flight.twoBurn ? 0.0001 : (ra - rp) / (ra + rp + 2 * 6378.137);
+  const period = 2 * Math.PI * Math.sqrt(a * a * a / 398600.4418);
+  const node = nodeAtLaunch(cand.incPlane, cand.site.lat, cand.site.lon, cand.pass.pass, win.t);
+  const uInject = node.uDeg + flight.state.theta / L_DEG;
+  const epoch = win.t + flight.t * 1000;
+  const argp = (tg.argp != null && !flight.twoBurn) ? tg.argp : uInject;
+  const ma = (tg.argp != null && !flight.twoBurn) ? mod360(uInject - tg.argp) : 0;
+  return makeSatelliteFromElements("PLANNED ORBIT", 99100, epoch, cand.incPlane, node.raan, ecc, argp, ma, 86400 / period);
+}
+
+// where the rocket goes over the ground during the climb (the plane of the orbit, with Earth turning underneath)
+function ascentGroundTrack(site, betaInDeg, launchMs, trace) {
+  const lat = site.lat * L_DEG, beta = betaInDeg * L_DEG, a = (gmstDeg(launchMs) + site.lon) * L_DEG;
+  const P0 = [Math.cos(lat) * Math.cos(a), Math.cos(lat) * Math.sin(a), Math.sin(lat)];
+  const east = [-Math.sin(a), Math.cos(a), 0], north = [-Math.sin(lat) * Math.cos(a), -Math.sin(lat) * Math.sin(a), Math.cos(lat)];
+  const d0 = north.map((n, i) => n * Math.cos(beta) + east[i] * Math.sin(beta));
+  return trace.map(p => {
+    const P = P0.map((v, i) => v * Math.cos(p.theta) + d0[i] * Math.sin(p.theta));
+    const ra = Math.atan2(P[1], P[0]) / L_DEG, dec = Math.asin(clamp(P[2], -1, 1)) / L_DEG;
+    return { lat: dec, lon: ((ra - gmstDeg(launchMs + p.t * 1000) + 540) % 360 + 360) % 360 - 180, t: p.t };
+  });
+}
+
+function drawLaunchTrack(canvas, cand, flight, win) {
+  const site = cand.site, launchMs = win ? win.t : Math.ceil(Date.now() / 3600000) * 3600000;
+  const lines = [], dots = [{ lat: site.lat, lon: site.lon, label: site.short, color: "#5eead4" }];
+  if (flight && flight.trace && flight.trace.length) {
+    const climb = ascentGroundTrack(site, cand.pass.betaFly, launchMs, flight.trace);
+    lines.push({ points: climb, color: "#ff6b6b", width: 3 });
+    const end = climb[climb.length - 1];
+    dots.push({ lat: end.lat, lon: end.lon, label: flight.ok ? "orbit reached" : "end of burn", color: "#ff6b6b" });
+    const sat = plannedSatelliteFor(cand, flight, win);
+    if (sat) {                                                      // the first orbit and a half after separation
+      const points = [], span = Math.min(1.6 * sat.orbit.periodSeconds, 20 * 3600) * 1000;
+      for (let k = 0; k <= 300; k++) { const t = sat.epoch + span * k / 300, s = getSatelliteState(sat, t); if (s) points.push(s); }
+      lines.push({ points, byShadow: true, width: 2 });
+    }
+  }
+  drawSmallMap(canvas, lines, dots);
+}
+
+// ---- the delta-v budget as a waterfall ----
+function budgetItems(cand) {
+  const f = cand.flight; if (!f) return [];
+  const b = f.budget, items = [
+    { label: "Speed gained in orbit", v: b.orbitalGain, color: "#4aa3ff", tip: "final speed minus what Earth's spin already gave" },
+    { label: "Gravity loss", v: b.gravity, color: "#ff9f43", tip: "fighting gravity while climbing" },
+    { label: "Air drag loss", v: b.drag, color: "#ff6b6b", tip: "pushing through the air" },
+    { label: "Steering loss", v: b.steering, color: "#ffd84a", tip: "thrust not pointing along the flight path" }];
+  if (cand.extraDv > 0) items.push({ label: "Dog-leg / plane change", v: cand.extraDv, color: "#c77dff", tip: "turning the orbit plane" });
+  if (cand.sat) items.push({ label: "Satellite apogee burn", v: cand.sat.dv, color: "#5eead4", tip: "done by the satellite's own engine" });
+  return items;
+}
+function drawBudget(canvas, cand) {
+  const dpr = resizeCanvas(canvas), ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const items = budgetItems(cand); if (!items.length) return;
+  const total = items.reduce((s, i) => s + i.v, 0), left = 150 * dpr, right = 70 * dpr, rowH = h / (items.length + 1);
+  ctx.font = 12 * dpr + "px system-ui, sans-serif"; ctx.textBaseline = "middle";
+  let acc = 0;
+  items.forEach((it, i) => {
+    const y = (i + 0.5) * rowH, x0 = left + acc / total * (w - left - right), wBar = Math.max(2 * dpr, it.v / total * (w - left - right));
+    ctx.fillStyle = cssVar("--dim"); ctx.textAlign = "right"; ctx.fillText(it.label, left - 8 * dpr, y);
+    ctx.fillStyle = it.color; ctx.fillRect(x0, y - rowH * 0.3, wBar, rowH * 0.6);
+    ctx.fillStyle = cssVar("--ink"); ctx.textAlign = "left"; ctx.fillText((it.v / 1000).toFixed(2) + " km/s", x0 + wBar + 6 * dpr, y);
+    acc += it.v;
+  });
+  const y = (items.length + 0.5) * rowH;
+  ctx.fillStyle = cssVar("--ink"); ctx.textAlign = "right"; ctx.fillText("Total", left - 8 * dpr, y);
+  ctx.fillRect(left, y - rowH * 0.3, w - left - right, rowH * 0.6);
+  ctx.fillStyle = cssVar("--bg"); ctx.textAlign = "center"; ctx.fillText((total / 1000).toFixed(2) + " km/s", left + (w - left - right) / 2, y);
+}
+
+// ---- requests ----
+function lpGeneralRequest() {
+  const st = SAT_TYPES[lp.type];
+  return { type: lp.type, massKg: Number(getEl("lp-g-mass").value) || st.massKg, startMs: Math.ceil(Date.now() / 3600000) * 3600000, days: 14,
+           target: { rpKm: st.rpKm, raKm: st.raKm, inc: st.inc, ltan: st.ltan, argp: st.argp }, constraints: {}, dogLegSpeed: 1000, eclRef: orbitPeriodMin(st.rpKm, st.raKm) * 0.4 };
+}
+function lpAdvancedRequest() {
+  const num = id => { const v = getEl(id).value; return v === "" ? null : Number(v); };
+  const rp = num("lp-a-rp"), ra = num("lp-a-ra");
+  const tilt = getEl("lp-a-tilt").value, node = getEl("lp-a-node").value;
+  const target = { rpKm: Math.min(rp, ra), raKm: Math.max(rp, ra), inc: tilt == "sso" ? "sso" : tilt == "free" ? "free" : num("lp-a-inc"), argp: num("lp-a-argp") };
+  if (node == "ltan") target.ltan = num("lp-a-nodevalue"); else if (node == "raan") target.raan = num("lp-a-nodevalue");
+  const start = getEl("lp-a-date").value ? Date.parse(getEl("lp-a-date").value + "T00:00:00Z") : Date.now();
+  const constraints = { maxEclipseMin: num("lp-a-ecl"), hourFrom: num("lp-a-from"), hourTo: num("lp-a-to") };
+  if (constraints.hourFrom === null || constraints.hourTo === null) constraints.hourFrom = constraints.hourTo = null;
+  target.maxBeta = num("lp-a-beta");
+  const azMin = num("lp-a-azmin"), azMax = num("lp-a-azmax");
+  const req = { type: null, massKg: num("lp-a-mass") || 1000, startMs: Math.max(start, Math.ceil(Date.now() / 3600000) * 3600000), days: clamp(num("lp-a-days") || 14, 1, 60),
+    target, constraints, dogLegSpeed: (num("lp-a-dog") || 1) * 1000, direct: getEl("lp-a-style").value == "direct", noDrag: !getEl("lp-a-drag").checked,
+    siteKeys: [...document.querySelectorAll(".lp-site:checked")].map(b => b.value), vehicleKeys: [...document.querySelectorAll(".lp-veh:checked")].map(b => b.value),
+    eclRef: orbitPeriodMin(target.rpKm, target.raKm) * 0.4 };
+  if (azMin !== null && azMax !== null) { req.azOverride = azMin <= azMax ? [[azMin, azMax]] : [[azMin, 360], [0, azMax]]; req.maxDogleg = 180; }
+  return req;
+}
+
+function launchShow() {
+  if (lp.started) return;
+  lp.started = true;
+  getEl("lp-types").innerHTML = Object.keys(SAT_TYPES).map(k => `<button class="type-card${k == lp.type ? " on" : ""}" data-type="${k}"><b>${SAT_TYPES[k].label}</b><span>${SAT_TYPES[k].sub}</span></button>`).join("");
+  for (const b of document.querySelectorAll(".type-card")) b.onclick = () => lpPickType(b.dataset.type);
+  getEl("lp-sites").innerHTML = Object.keys(SITES).map(k => `<label><input type="checkbox" class="lp-site" value="${k}" checked> ${SITES[k].short}</label>`).join("");
+  getEl("lp-vehicles").innerHTML = Object.keys(VEHICLES).map(k => `<label><input type="checkbox" class="lp-veh" value="${k}" checked> ${VEHICLES[k].short}</label>`).join("");
+  getEl("lp-a-date").value = new Date().toISOString().slice(0, 10);
+  lpPickType(lp.type);
+  getEl("lp-mode-general").onclick = () => lpMode("general");
+  getEl("lp-mode-advanced").onclick = () => lpMode("advanced");
+  getEl("lp-g-run").onclick = () => lpRun(lpGeneralRequest());
+  getEl("lp-a-run").onclick = () => lpRun(lpAdvancedRequest());
+  getEl("lp-a-tilt").onchange = lpAdvancedVisibility; getEl("lp-a-node").onchange = lpAdvancedVisibility;
+  getEl("lp-a-fill").onclick = () => lpFillAdvanced(lp.type);
+  getEl("lp-model-check").onclick = lpModelCheck;
+  lpAdvancedVisibility();
+}
+function lpMode(mode) {
+  lp.mode = mode;
+  getEl("lp-mode-general").classList.toggle("on", mode == "general"); getEl("lp-mode-advanced").classList.toggle("on", mode == "advanced");
+  getEl("lp-general").hidden = mode != "general"; getEl("lp-advanced").hidden = mode != "advanced";
+  if (mode == "advanced") lpFillAdvanced(lp.type);
+}
+function lpPickType(type) {
+  lp.type = type;
+  for (const b of document.querySelectorAll(".type-card")) b.classList.toggle("on", b.dataset.type == type);
+  getEl("lp-g-mass").value = SAT_TYPES[type].massKg;
+  getEl("lp-type-about").textContent = SAT_TYPES[type].about;
+}
+// the type fills in the advanced boxes, so you can start from a preset and change single numbers
+function lpFillAdvanced(type) {
+  const st = SAT_TYPES[type];
+  getEl("lp-a-rp").value = st.rpKm; getEl("lp-a-ra").value = st.raKm; getEl("lp-a-mass").value = getEl("lp-g-mass").value || st.massKg;
+  getEl("lp-a-tilt").value = st.inc == "sso" ? "sso" : st.inc == "free" ? "free" : "custom"; getEl("lp-a-inc").value = typeof st.inc == "number" ? st.inc : "";
+  getEl("lp-a-node").value = st.ltan != null ? "ltan" : "free"; getEl("lp-a-nodevalue").value = st.ltan != null ? st.ltan : "";
+  getEl("lp-a-argp").value = st.argp != null ? st.argp : "";
+  lpAdvancedVisibility();
+}
+function lpAdvancedVisibility() {
+  getEl("lp-a-inc").disabled = getEl("lp-a-tilt").value != "custom";
+  getEl("lp-a-nodevalue").disabled = getEl("lp-a-node").value == "free";
+}
+
+async function lpRun(req) {
+  if (lp.busy) return;
+  lp.busy = true;
+  const status = getEl("lp-status");
+  for (const b of document.querySelectorAll("#view-launch .primary")) b.disabled = true;
+  try {
+    if (!req.siteKeys || !req.siteKeys.length) { /* all sites */ }
+    const results = await planLaunches(req, (i, n, pair) => { status.textContent = `Simulating the ascent of ${VEHICLES[pair[1]].short} from ${SITES[pair[0]].short} (${i + 1} of ${n})...`; });
+    lp.req = req; lp.results = results; lp.sel = 0;
+    status.textContent = results.length ? "" : "No launch site and rocket combination matched your choices.";
+    lpRender();
+  } catch (error) {
+    status.textContent = "Something went wrong: " + error.message;
+  }
+  for (const b of document.querySelectorAll("#view-launch .primary")) b.disabled = false;
+  lp.busy = false;
+}
+
+function lpRender() {
+  const results = lp.results;
+  getEl("lp-results").hidden = !results || !results.length;
+  if (!results || !results.length) return;
+  const rows = results.map((c, i) => {
+    const w = c.bestWindow;
+    return [i + 1, c.site.short, c.veh.short, w ? fmtUtc(w.t) : "-", w ? fmtHour(w.hour) : "-", c.canLift ? (c.dvBurden / 1000).toFixed(2) : "-", c.capacity ? fmtNum(c.capacity) : "-",
+            c.canLift ? "<b>" + c.total.toFixed(0) + "</b>" : "no", esc(c.reason)];
+  });
+  getEl("lp-rank").innerHTML = makeTable(["#", "Launch site", "Rocket", "Best window", "Local solar", "Delta-v km/s", "Can lift kg", "Score", "Why"], rows, results.map(c => c.canLift ? "" : "dim"));
+  for (const tr of getEl("lp-rank").querySelectorAll("tbody tr")) tr.onclick = () => lpSelect(Number(tr.dataset.row));
+  getEl("lp-request-note").textContent = `${lp.req.massKg} kg to ${fmtNum(lp.req.target.rpKm)} x ${fmtNum(lp.req.target.raKm)} km` + (lp.req.target.inc == "sso" ? ", sun-synchronous" : lp.req.target.inc == "free" ? ", lowest tilt the site allows" : lp.req.target.inc != null ? ", tilt " + lp.req.target.inc + "°" : "") + `, windows for the next ${lp.req.days} days.`;
+  lpSelect(0);
+}
+
+function lpSelect(i) {
+  lp.sel = i;
+  const c = lp.results[i], w = c.bestWindow || c.windows.list[0] || null;
+  for (const tr of getEl("lp-rank").querySelectorAll("tbody tr")) tr.classList.toggle("sel", Number(tr.dataset.row) == i);
+  getEl("lp-detail-title").textContent = `${c.site.name} with ${c.veh.name}`;
+  getEl("lp-detail-reason").textContent = c.reason;
+  const f = c.flight;
+  getEl("lp-facts").innerHTML = makeRows([
+    ["Latitude", c.site.lat.toFixed(2) + "°", "closer to the equator = more speed from Earth's spin"],
+    ["Free speed from Earth's spin", (c.spinGain >= 0 ? "+" : "") + c.spinGain.toFixed(0) + " m/s"],
+    ["Flies over the ground at", c.pass.rel.toFixed(0) + "° azimuth", c.pass.allowed ? "inside the allowed range" : "outside the range: dog-leg turn of " + c.pass.dogDeg.toFixed(0) + "°"],
+    ["Tilt of the orbit", c.incPlane.toFixed(1) + "°"],
+    ["Asked / can lift", fmtNum(lp.req.massKg) + " / " + (c.capacity ? fmtNum(c.capacity) : "0") + " kg", c.utilization ? Math.round(c.utilization * 100) + "% of the rocket" : ""],
+    ["Final burn", f ? (f.twoBurn ? "two burns (restart at the top)" : "one continuous burn") : "-"],
+    ["Satellite's own burn", c.sat ? (c.sat.dv).toFixed(0) + " m/s" : "none", c.sat ? "about " + Math.round(c.sat.propellantKg) + " kg of propellant" : ""],
+    ["Windows found", c.windows.okCount + " in " + lp.req.days + " days"]]);
+  drawBudget(getEl("lp-budget"), c);
+  const dvRows = budgetItems(c).map(it => [it.label, (it.v / 1000).toFixed(3), it.tip]);
+  getEl("lp-budget-table").innerHTML = makeTable(["Part", "km/s", "What it is"], dvRows);
+  const winRows = c.windows.list.slice(0, 14).map((x, k) => [k + 1, fmtUtc(x.t), fmtHour(x.hour), x.pass == "asc" ? "north-going" : "south-going", x.raan.toFixed(1) + "°",
+    fmtHour(x.ltan % 24), x.beta.toFixed(1) + "°", x.eclipseMin.toFixed(1) + " min"]);
+  getEl("lp-windows").innerHTML = winRows.length ? makeTable(["#", "Launch time", "Local solar", "Pass", "RAAN", "Node local time", "Sun angle", "Longest shadow / orbit"], winRows) : "<tbody><tr><td>No window fits the limits you set.</td></tr></tbody>";
+  getEl("lp-sites-table").innerHTML = makeTable(["Site", "Rocket", "Latitude", "Spin credit", "Azimuth", "Dog-leg", "Can lift kg", "Delta-v km/s", "Score"],
+    lp.results.map(x => [x.site.short, x.veh.short, x.site.lat.toFixed(1) + "°", (x.spinGain >= 0 ? "+" : "") + x.spinGain.toFixed(0) + " m/s", x.pass.rel.toFixed(0) + "°",
+      x.pass.dogDeg > 0 ? x.pass.dogDeg.toFixed(0) + "° (" + (x.extraDv).toFixed(0) + " m/s)" : "none", x.capacity ? fmtNum(x.capacity) : "0", x.canLift ? (x.dvBurden / 1000).toFixed(2) : "-", x.canLift ? x.total.toFixed(0) : "no"]),
+    lp.results.map((x, k) => k == i ? "sel" : ""));
+  requestAnimationFrame(() => drawLaunchTrack(getEl("lp-track"), c, f, w));
+  getEl("lp-to-sim").onclick = () => simFromPlan(c);
+  getEl("lp-to-tracker").onclick = () => {
+    const sat = plannedSatelliteFor(c, f, w);
+    if (!sat) { getEl("lp-status").textContent = "This launch does not reach the orbit, so there is nothing to show."; return; }
+    loadSatellites({ out: [sat], bad: 0 }, "the launch planner");
+    simTime = sat.epoch; needsRedraw = true; showTab("tracker");
+  };
+  getEl("lp-to-tracker").disabled = !(f && f.ok && w);
+}
+
+// compares the model with the payload numbers the rocket makers publish
+async function lpModelCheck() {
+  const out = getEl("lp-model-table"); out.innerHTML = "<tbody><tr><td>Running the simulations...</td></tr></tbody>";
+  const siteOf = { falcon9: "ccsfs", pslv: "shar", lvm3: "shar", ariane62: "kourou", electron: "mahia" }, rows = [];
+  for (const vk of Object.keys(VEHICLES)) {
+    const v = VEHICLES[vk], site = SITES[siteOf[vk]], p = v.published;
+    const cases = [];
+    if (p.leo) cases.push(["Low orbit " + p.leo.altKm + " km, " + p.leo.incDeg + "°", p.leo.incDeg, p.leo.altKm, p.leo.altKm, p.leo.kg]);
+    if (p.sso) cases.push(["Sun-synchronous " + p.sso.altKm + " km", p.sso.incDeg, p.sso.altKm, p.sso.altKm, p.sso.kg]);
+    if (p.gto) cases.push(["Transfer orbit " + p.gto.perigeeKm + " x " + p.gto.apogeeKm + " km", p.gto.incDeg, p.gto.perigeeKm, p.gto.apogeeKm, p.gto.kg]);
+    for (const c of cases) {
+      await new Promise(r => setTimeout(r, 0));
+      let beta = inertialAzimuth(c[1], site.lat, "asc"); if (beta === null) beta = 90;
+      const kg = maxPayload({ vehicle: v, latDeg: site.lat, betaInDeg: beta, target: { rpKm: c[2], raKm: c[3] }, extraDv: 0 });
+      rows.push([v.short, c[0], fmtNum(c[4]), fmtNum(kg), (kg / c[4] * 100).toFixed(0) + "%"]);
+      out.innerHTML = makeTable(["Rocket", "Reference orbit", "Published kg", "Model kg", "Model / published"], rows);
+    }
+  }
+}
+
+// ============================================================
+// ascent simulation tab
+// ============================================================
+const sim = { started: false, cand: null, flight: null, i: 0, playing: false, last: 0, req: null };
+
+function simShow() {
+  if (sim.started) return;
+  sim.started = true;
+  getEl("sim-site").innerHTML = Object.keys(SITES).map(k => `<option value="${k}">${SITES[k].name}</option>`).join("");
+  getEl("sim-orbit").innerHTML = Object.keys(SAT_TYPES).map(k => `<option value="${k}">${SAT_TYPES[k].label} (${SAT_TYPES[k].sub})</option>`).join("") + '<option value="custom">Custom orbit</option>';
+  getEl("sim-site").onchange = simFillVehicles;
+  getEl("sim-orbit").onchange = () => simFillOrbit(getEl("sim-orbit").value);
+  getEl("sim-tilt").onchange = () => { getEl("sim-inc").disabled = getEl("sim-tilt").value != "custom"; };
+  getEl("sim-run").onclick = simRun;
+  getEl("sim-from-plan").onclick = () => { if (lp.results) simFromPlan(lp.results[lp.sel]); else getEl("sim-status").textContent = "Run the launch planner first, then use its result here."; };
+  getEl("sim-play").onclick = simTogglePlay;
+  getEl("sim-slider").oninput = () => { sim.i = Number(getEl("sim-slider").value); simDrawFrame(); };
+  getEl("sim-site").value = "ccsfs"; simFillVehicles(); simFillOrbit("eo");
+}
+function simFillVehicles() {
+  const site = getEl("sim-site").value, current = getEl("sim-vehicle").value;
+  const list = Object.keys(VEHICLES).filter(k => VEHICLES[k].sites.includes(site));
+  getEl("sim-vehicle").innerHTML = list.map(k => `<option value="${k}">${VEHICLES[k].name}</option>`).join("");
+  if (list.includes(current)) getEl("sim-vehicle").value = current;
+}
+function simFillOrbit(type) {
+  getEl("sim-orbit").value = type;
+  if (type == "custom") return;
+  const st = SAT_TYPES[type];
+  getEl("sim-rp").value = st.rpKm; getEl("sim-ra").value = st.raKm; getEl("sim-mass").value = st.massKg;
+  getEl("sim-tilt").value = st.inc == "sso" ? "sso" : st.inc == "free" ? "free" : "custom"; getEl("sim-inc").value = typeof st.inc == "number" ? st.inc : "";
+  getEl("sim-inc").disabled = getEl("sim-tilt").value != "custom";
+}
+function simFromPlan(cand) {
+  simShow();
+  const t = lp.req.target;
+  getEl("sim-site").value = cand.siteKey; simFillVehicles(); getEl("sim-vehicle").value = cand.vehKey;
+  getEl("sim-orbit").value = lp.req.type || "custom";
+  getEl("sim-rp").value = t.rpKm; getEl("sim-ra").value = t.raKm; getEl("sim-mass").value = lp.req.massKg;
+  getEl("sim-tilt").value = t.inc == "sso" ? "sso" : t.inc == "free" ? "free" : "custom"; getEl("sim-inc").value = typeof t.inc == "number" ? t.inc : "";
+  getEl("sim-inc").disabled = getEl("sim-tilt").value != "custom";
+  showTab("sim");
+  simRun();
+}
+
+async function simRun() {
+  const status = getEl("sim-status"), button = getEl("sim-run");
+  button.disabled = true; status.textContent = "Simulating the flight (this takes a second or two)...";
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    const type = getEl("sim-orbit").value, st = SAT_TYPES[type];
+    const rp = Number(getEl("sim-rp").value), ra = Number(getEl("sim-ra").value), tilt = getEl("sim-tilt").value;
+    const req = { type: type == "custom" ? null : type, massKg: Number(getEl("sim-mass").value) || 100, startMs: Math.ceil(Date.now() / 3600000) * 3600000, days: 3,
+      target: { rpKm: Math.min(rp, ra), raKm: Math.max(rp, ra), inc: tilt == "sso" ? "sso" : tilt == "free" ? "free" : Number(getEl("sim-inc").value), ltan: tilt == "sso" ? 22.5 : undefined, argp: st ? st.argp : undefined },
+      constraints: {}, dogLegSpeed: 1000, noDrag: !getEl("sim-drag").checked, eclRef: 35 };
+    const siteKey = getEl("sim-site").value, vehKey = getEl("sim-vehicle").value;
+    const cand = evaluateCandidate(req, siteKey, vehKey);
+    let flight = null;
+    if (cand.feasibleRange) {
+      flight = flyMission({ vehicle: cand.veh, latDeg: cand.site.lat, betaInDeg: cand.pass.betaFly, target: req.target, extraDv: cand.extraDv, payloadKg: req.massKg, trace: true, noDrag: req.noDrag });
+    }
+    cand.flight = flight; sim.cand = cand; sim.flight = flight; sim.req = req; sim.i = 0;
+    if (!flight || !flight.trace.length) { status.textContent = cand.notes[0] || "This rocket cannot fly that mission."; getEl("sim-results").hidden = true; }
+    else { status.textContent = ""; simRender(); }
+  } catch (error) { status.textContent = "Something went wrong: " + error.message; }
+  button.disabled = false;
+}
+
+function simRender() {
+  const c = sim.cand, f = sim.flight, tr = f.trace, last = tr[tr.length - 1];
+  getEl("sim-results").hidden = false;
+  const ok = f.ok;
+  const finalLine = f.twoBurn ? `${fmtNum(sim.req.target.raKm)} km circle (second burn at the top)` : `${fmtNum(f.orbit.rpKm)} x ${fmtNum(f.orbit.raKm)} km`;
+  getEl("sim-summary").innerHTML = makeRows([
+    ["Result", ok ? '<span class="good">Reached the orbit</span>' : '<span class="bad">Did not reach the orbit</span>', ok ? "" : esc(f.result)],
+    ["Orbit after the main burn", `${fmtNum(f.orbit.rpKm)} x ${fmtNum(f.orbit.raKm)} km`, "target: " + finalLine],
+    ["Main burn ends at", "T+" + f.t.toFixed(0) + " s", fmtNum(f.state.alt) + " km high, " + (Math.hypot(f.state.vr, f.state.vt) / 1000).toFixed(2) + " km/s"],
+    ["Biggest air pressure (max-Q)", (f.maxQ.q / 1000).toFixed(1) + " kPa", "at T+" + f.maxQ.t.toFixed(0) + " s"],
+    ["Biggest acceleration", f.maxG.toFixed(1) + " g"],
+    ["Propellant left for later burns", fmtNum(f.dvReserve) + " m/s", f.twoBurn ? "after the circularising burn" : "after the extra Δv"],
+    ["Payload asked / rocket can lift", fmtNum(sim.req.massKg) + " / " + fmtNum(c.capacity) + " kg"],
+    ["Launch azimuth over the ground", c.pass.rel.toFixed(0) + "°", c.pass.allowed ? "inside the allowed range" : "dog-leg turn of " + c.pass.dogDeg.toFixed(0) + "°"]]);
+  const b = f.budget, items = budgetItems(Object.assign({}, c, { flight: f }));
+  const sum = items.reduce((s, x) => s + x.v, 0);
+  getEl("sim-budget").innerHTML = makeTable(["Part", "km/s"], [["Free speed from Earth's spin (starting speed)", (b.rotation / 1000).toFixed(3)]].concat(items.map(x => [x.label, (x.v / 1000).toFixed(3)])).concat([["Engines delivered (sum of the parts above)", "<b>" + (sum / 1000).toFixed(3) + "</b>"]]));
+  getEl("sim-events").innerHTML = makeTable(["T+ (s)", "Event", "Height km", "Speed km/s", "Mass t"], f.events.map(e => [e.t.toFixed(0), esc(e.name), e.alt.toFixed(0), e.speed.toFixed(2), (e.mass / 1000).toFixed(1)]));
+  const slider = getEl("sim-slider"); slider.max = tr.length - 1; slider.value = 0;
+  sim.i = 0; simDrawFrame();
+  const win = c.windows.list[0] || null;
+  drawLaunchTrack(getEl("sim-track"), c, f, win);
+  getEl("sim-to-tracker").disabled = !(ok && win);
+  getEl("sim-to-tracker").onclick = () => {
+    const sat = plannedSatelliteFor(c, f, win);
+    if (!sat) return;
+    loadSatellites({ out: [sat], bad: 0 }, "the ascent simulation"); simTime = sat.epoch; needsRedraw = true; showTab("tracker");
+  };
+}
+
+function simDrawFrame() {
+  const f = sim.flight; if (!f) return;
+  const tr = f.trace, p = tr[Math.min(sim.i, tr.length - 1)];
+  const x = tr.map(q => q.t);
+  const marks = f.events.filter(e => /burnout|ignition|jettison/.test(e.name) && e.t > 0).map(e => ({ x: e.t, label: e.name }));
+  const ink = cssVar("--ink");
+  drawLineChart(getEl("sim-chart-alt"), { series: [{ label: "Height", color: "#4aa3ff", x, y: tr.map(q => q.alt) }], xLabel: "time since liftoff (s)", yLabel: "height (km)", markers: marks, cursor: p.t });
+  drawLineChart(getEl("sim-chart-speed"), { series: [{ label: "Speed in space", color: "#ffb84d", x, y: tr.map(q => q.vInertial / 1000) }, { label: "Speed through the air", color: "#5eead4", x, y: tr.map(q => q.vRel / 1000) }], xLabel: "time since liftoff (s)", yLabel: "km/s", markers: marks, cursor: p.t, yMin: 0 });
+  drawLineChart(getEl("sim-chart-accel"), { series: [{ label: "Acceleration (g)", color: "#ff9f43", x, y: tr.map(q => q.accel) }], xLabel: "time since liftoff (s)", yLabel: "g", markers: marks, cursor: p.t, yMin: 0 });
+  drawLineChart(getEl("sim-chart-q"), { series: [{ label: "Air pressure on the rocket (kPa)", color: "#ff6b6b", x, y: tr.map(q => q.q / 1000) }], xLabel: "time since liftoff (s)", yLabel: "kPa", markers: marks, cursor: p.t, yMin: 0, legend: true });
+  drawLineChart(getEl("sim-chart-traj"), { series: [{ label: "Flight path", color: "#c77dff", x: tr.map(q => q.range), y: tr.map(q => q.alt) }], xLabel: "distance along the ground (km)", yLabel: "height (km)", cursor: p.range, yMin: 0, legend: true });
+  getEl("sim-slider").value = sim.i;
+  getEl("sim-readout").innerHTML = makeRows([
+    ["Time", "T+" + p.t.toFixed(0) + " s"], ["Stage burning", p.stage ? p.stage.toUpperCase().replace(/\+/g, " + ") : "coasting"], ["Height", p.alt.toFixed(1) + " km"], ["Distance along the ground", p.range.toFixed(0) + " km"],
+    ["Speed in space", (p.vInertial / 1000).toFixed(2) + " km/s"], ["Speed through the air", (p.vRel / 1000).toFixed(2) + " km/s", "Mach " + p.mach.toFixed(1)],
+    ["Air pressure", (p.q / 1000).toFixed(1) + " kPa"], ["Acceleration", p.accel.toFixed(2) + " g"], ["Mass", (p.mass / 1000).toFixed(1) + " t"], ["Thrust", fmtNum(p.thrust / 1000) + " kN"], ["Nose angle above horizon", p.pitch.toFixed(0) + "°"]]);
+}
+function simTogglePlay() {
+  sim.playing = !sim.playing;
+  getEl("sim-play").textContent = sim.playing ? "Pause" : "Play";
+  sim.last = performance.now();
+  if (sim.playing) requestAnimationFrame(simTick);
+}
+function simTick(now) {
+  if (!sim.playing || !sim.flight || currentTab != "sim") { sim.playing = false; getEl("sim-play").textContent = "Play"; return; }
+  const rate = Number(getEl("sim-rate").value), tr = sim.flight.trace;
+  const dt = (now - sim.last) / 1000 * rate; sim.last = now;
+  let t = tr[sim.i].t + dt;
+  if (t >= tr[tr.length - 1].t) { sim.i = tr.length - 1; sim.playing = false; getEl("sim-play").textContent = "Play"; simDrawFrame(); return; }
+  while (sim.i < tr.length - 1 && tr[sim.i].t < t) sim.i++;
+  simDrawFrame(); requestAnimationFrame(simTick);
+}
+
+// ============================================================
+// compare tab: Orbit Desk against other trackers and data sources
+// ============================================================
+const CMP_INFO = [
+  ["Orbit Desk (this page)", "satellite.js, SGP4 model", "Open source (MIT library)", "Baseline. Uses the newest CelesTrak TLE it can download."],
+  ["CelesTrak", "TLE data", "Free data service", "The TLE we use as the baseline. Updated every few hours."],
+  ["SatNOGS DB", "TLE data (community)", "Open source (satnogs-db)", "Another copy of the TLE. We run it through the same SGP4 code, so differences come from the data."],
+  ["TLE API (ivanstanojevic)", "TLE data", "Open source project", "A third TLE source, also run through our SGP4 code."],
+  ["wheretheiss.at", "Live position API, ISS only", "Free API, source not published", "Gives its own computed position and time. Compared at the time it reports."],
+  ["Open Notify", "Live ISS latitude and longitude", "Open source (open-notify)", "Latitude and longitude only, so the height difference is left out. The site only answers over plain http."],
+  ["N2YO", "Live position API, any satellite", "Closed, needs a free API key", "Optional. Paste your key to include it."]];
+
+const cmp = { history: [], names: [], t0: 0, timer: null, busy: false, tleCache: {} };
+
+function compareInit() {
+  getEl("cmp-info").innerHTML = makeTable(["Tracker / source", "What it gives", "Open source?", "How it is compared"], CMP_INFO.map(r => r.map(esc)));
+  getEl("cmp-run").onclick = () => cmpRun();
+  getEl("cmp-auto").onclick = cmpToggleAuto;
+  getEl("cmp-csv").onclick = cmpDownload;
+}
+compareInit();
+
+// fetch with a time limit. Returns text.
+async function cmpFetch(url, ms = 9000) {
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), ms);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return await response.text();
+  } catch (error) {
+    throw new Error(error.name == "AbortError" ? "no answer in " + ms / 1000 + " s" : (error.message == "Failed to fetch" ? "blocked or offline (browser security, mixed http/https, or no internet)" : error.message));
+  } finally { clearTimeout(timer); }
+}
+function ecefKm(lat, lon, alt) {                      // WGS-84 position in km
+  const a = 6378.137, e2 = 6.69437999014e-3, p = lat * DEG, l = lon * DEG, N = a / Math.sqrt(1 - e2 * Math.sin(p) ** 2);
+  return [(N + alt) * Math.cos(p) * Math.cos(l), (N + alt) * Math.cos(p) * Math.sin(l), (N * (1 - e2) + alt) * Math.sin(p)];
+}
+function distance3d(a, b) { const p = ecefKm(a.lat, a.lon, a.alt), q = ecefKm(b.lat, b.lon, b.alt); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); }
+function groundDistance(a, b) {                       // great-circle distance on the surface (haversine), km
+  const p1 = a.lat * DEG, p2 = b.lat * DEG, dl = (b.lon - a.lon) * DEG;
+  const h = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+async function cmpRun() {
+  if (cmp.busy) return;
+  cmp.busy = true;
+  const norad = (getEl("cmp-norad").value || "25544").trim(), key = getEl("cmp-key").value.trim(), isIss = norad == "25544";
+  const status = getEl("cmp-status"); status.textContent = "Asking the other trackers...";
+  const now = Date.now(), rows = [];
+
+  // 1. TLEs (baseline first). The baseline TLE is reused for 10 minutes so we don't spam CelesTrak.
+  const tleSources = [
+    { name: "CelesTrak TLE (baseline)", get: async () => { const text = await cmpFetch("https://celestrak.org/NORAD/elements/gp.php?CATNR=" + norad + "&FORMAT=tle"); const r = parseTLEs(text); if (!r.out.length) throw new Error("no TLE in the answer"); return r.out[0]; } },
+    { name: "SatNOGS TLE", get: async () => { const j = JSON.parse(await cmpFetch("https://db.satnogs.org/api/tle/?norad_cat_id=" + norad + "&format=json")); if (!j.length) throw new Error("no TLE for this satellite"); return makeSatellite(j[0].tle0 || "SATNOGS", j[0].tle1, j[0].tle2); } },
+    { name: "TLE API (ivanstanojevic)", get: async () => { const j = JSON.parse(await cmpFetch("https://tle.ivanstanojevic.eu/api/tle/" + norad)); return makeSatellite(j.name || "TLE API", j.line1, j.line2); } }];
+  const sats = [];
+  for (const s of tleSources) {
+    const cached = cmp.tleCache[s.name + norad];
+    try { const sat = cached && now - cached.t < 600000 ? cached.sat : await s.get(); cmp.tleCache[s.name + norad] = { t: now, sat }; sats.push({ name: s.name, sat }); }
+    catch (error) { sats.push({ name: s.name, error: error.message }); }
+  }
+  const base = sats[0].sat ? sats[0] : null;
+  if (!base) { status.textContent = "Could not get the baseline TLE from CelesTrak (" + sats[0].error + "). Nothing to compare against."; cmp.busy = false; return; }
+  const ours = (t) => getSatelliteState(base.sat, t);
+
+  rows.push({ name: "Orbit Desk (CelesTrak TLE + SGP4)", kind: "baseline", t: now, pos: ours(now), age: (now - base.sat.epoch) / 86400000, err: null });
+  for (const s of sats.slice(1)) {
+    if (!s.sat) { rows.push({ name: s.name, kind: "tle", error: s.error }); continue; }
+    const p = getSatelliteState(s.sat, now), q = ours(now);
+    rows.push({ name: s.name + " (our SGP4)", kind: "tle", t: now, pos: p, age: (now - s.sat.epoch) / 86400000, err: p && q ? { d3: distance3d(p, q), ground: groundDistance(p, q), dh: p.alt - q.alt } : null });
+  }
+
+  // 2. live position APIs
+  const live = [];
+  if (isIss) {
+    live.push({ name: "wheretheiss.at (live API)", get: async () => { const j = JSON.parse(await cmpFetch("https://api.wheretheiss.at/v1/satellites/25544")); return { lat: j.latitude, lon: j.longitude, alt: j.altitude, t: j.timestamp * 1000 }; } });
+    live.push({ name: "Open Notify (live API)", get: async () => { const j = JSON.parse(await cmpFetch("http://api.open-notify.org/iss-now.json")); return { lat: Number(j.iss_position.latitude), lon: Number(j.iss_position.longitude), alt: null, t: j.timestamp * 1000 }; } });
+  }
+  if (key) live.push({ name: "N2YO (live API)", get: async () => { const j = JSON.parse(await cmpFetch("https://api.n2yo.com/rest/v1/satellite/positions/" + norad + "/0/0/0/1/&apiKey=" + encodeURIComponent(key))); const p = j.positions[0]; return { lat: p.satlatitude, lon: p.satlongitude, alt: p.sataltitude, t: p.timestamp * 1000 }; } });
+  const answers = await Promise.all(live.map(s => s.get().then(v => ({ name: s.name, v }), e => ({ name: s.name, error: e.message }))));
+  for (const a of answers) {
+    if (!a.v) { rows.push({ name: a.name, kind: "live", error: a.error }); continue; }
+    const q = ours(a.v.t);                                              // our position at THEIR time, so timing is not part of the error
+    const p = { lat: a.v.lat, lon: a.v.lon, alt: a.v.alt === null && q ? q.alt : a.v.alt };
+    rows.push({ name: a.name, kind: "live", t: a.v.t, pos: p, noAlt: a.v.alt === null, err: q ? { d3: distance3d(p, q), ground: groundDistance(p, q), dh: a.v.alt === null ? null : p.alt - q.alt } : null, lag: (now - a.v.t) / 1000 });
+  }
+
+  // 3. remember and show
+  if (!cmp.history.length) cmp.t0 = now;
+  cmp.history.push({ t: now, rows });
+  cmp.names = [...new Set(cmp.history.flatMap(h => h.rows.filter(r => r.err).map(r => r.name)))];
+  cmpRender(rows);
+  status.textContent = "Compared at " + fmtUtc(now) + ". " + cmp.history.length + " comparison" + (cmp.history.length > 1 ? "s" : "") + " so far.";
+  cmp.busy = false;
+}
+
+function cmpRender(rows) {
+  const html = rows.map(r => {
+    if (r.error) return [esc(r.name), "-", "-", "-", "-", "-", "-", '<span class="bad">' + esc(r.error) + "</span>"];
+    const p = r.pos;
+    return [esc(r.name), p ? p.lat.toFixed(3) + "°" : "-", p ? p.lon.toFixed(3) + "°" : "-", p ? (r.noAlt ? "not given" : p.alt.toFixed(1) + " km") : "-",
+      r.age != null ? r.age.toFixed(2) + " d" : (r.lag != null ? "reply " + (r.lag >= 0 ? r.lag.toFixed(0) : "0") + " s old" : "-"),
+      r.err ? "<b>" + r.err.d3.toFixed(2) + " km</b>" : (r.kind == "baseline" ? "baseline" : "-"), r.err ? r.err.ground.toFixed(2) + " km" : "-", r.err && r.err.dh != null ? (r.err.dh >= 0 ? "+" : "") + r.err.dh.toFixed(2) + " km" : "-"];
+  });
+  getEl("cmp-table").innerHTML = makeTable(["Source", "Latitude", "Longitude", "Height", "Age of data", "Position error (3D)", "Along the ground", "Height difference"], html);
+  // history chart and statistics
+  const colors = ["#ffb84d", "#4aa3ff", "#5eead4", "#c77dff", "#ff6b6b", "#8fdc5a"];
+  const series = cmp.names.map((name, i) => {
+    const pts = cmp.history.map(h => ({ x: (h.t - cmp.t0) / 1000, r: h.rows.find(r => r.name == name && r.err) })).filter(p => p.r);
+    return { label: name.replace(/ \(.*\)/, ""), color: colors[i % colors.length], x: pts.map(p => p.x), y: pts.map(p => p.r.err.d3) };
+  });
+  getEl("cmp-chart-box").hidden = !series.length;
+  if (series.length) {
+    if (cmp.history.length == 1) for (const s of series) { s.x.push(s.x[0] + 1); s.y.push(s.y[0]); }
+    drawLineChart(getEl("cmp-chart"), { series, xLabel: "seconds since the first comparison", yLabel: "position error (km)", yMin: 0, legend: true });
+  }
+  const stats = cmp.names.map(name => {
+    const v = cmp.history.map(h => h.rows.find(r => r.name == name && r.err)).filter(Boolean).map(r => r.err.d3);
+    const mean = v.reduce((a, b) => a + b, 0) / v.length, rms = Math.sqrt(v.reduce((a, b) => a + b * b, 0) / v.length);
+    return [esc(name), v.length, mean.toFixed(2) + " km", rms.toFixed(2) + " km", Math.max(...v).toFixed(2) + " km"];
+  });
+  getEl("cmp-stats").innerHTML = stats.length ? makeTable(["Source", "Samples", "Mean error", "RMS error", "Worst"], stats) : "";
+}
+
+function cmpToggleAuto() {
+  if (cmp.timer) { clearInterval(cmp.timer); cmp.timer = null; getEl("cmp-auto").textContent = "Start automatic comparison (every 10 s)"; return; }
+  getEl("cmp-auto").textContent = "Stop automatic comparison";
+  cmpRun(); cmp.timer = setInterval(() => { if (currentTab == "compare") cmpRun(); }, 10000);
+}
+function cmpDownload() {
+  const lines = ["time_utc,source,lat,lon,alt_km,error_3d_km,error_ground_km,height_diff_km"];
+  for (const h of cmp.history) for (const r of h.rows) if (r.pos) lines.push([new Date(h.t).toISOString(), '"' + r.name + '"', r.pos.lat, r.pos.lon, r.pos.alt, r.err ? r.err.d3 : "", r.err ? r.err.ground : "", r.err && r.err.dh != null ? r.err.dh : ""].join(","));
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })); link.download = "orbit-desk-comparison.csv"; link.click();
+}
+
+</script>
+</body>
+</html>
